@@ -1,3 +1,8 @@
+# perl-wasm patch for compile-time pad slots
+
+The change to perl-wasm `perl.cc` that `ithreads-sdk.md` needs, against perl-wasm origin/main a8a77be. To apply it, save the diff block as a file and run `git apply` in perl-wasm.
+
+```diff
 diff --git a/perl.cc b/perl.cc
 index 5e532f0..b6a1f89 100644
 --- a/perl.cc
@@ -396,3 +401,4 @@ index 5e532f0..b6a1f89 100644
                  classes[t] = (uint16_t)p;
                  classes[MAXO + t] = (uint16_t)c;
              }
+```

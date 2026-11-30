@@ -1,8 +1,8 @@
 # WIP: XS SDK as a MULTIPLICITY + USE_ITHREADS perl
 
-Work in progress on branch `fix/per-instance-my-cxt` (base 2257a10). This
-directory (`docs/wip/`) is a snapshot of the plan and state; remove it before
-the PR.
+Work in progress on branch `fix/per-instance-my-cxt` (base 2257a10). The
+`ithreads-sdk*.md` files in `issues/` are a snapshot of the plan and state.
+Remove them before the PR.
 
 ## Goal
 
@@ -26,7 +26,7 @@ USE_ITHREADS to native code, and a clone is a new ithreads thread to modules.
 - XS ABI 43 -> 44.
 - Release chain: perl-wasm -> perlwasm2go -> go-perl. The maintainer releases.
 
-## perl-wasm side (`perl-wasm-compile-time-padslots.patch`)
+## perl-wasm side (`ithreads-sdk-perl-wasm-patch.md`)
 
 The patch is against perl-wasm origin/main a8a77be (`perl.cc` only). The
 working copy is perl-wasm `.claude/worktrees/padslots`, branch
@@ -116,7 +116,7 @@ those.
 - Full CPAN survey, same settings as the v0.3.0 run (16 jobs, 1 cpu,
   1500 MB, test limit 5m):
   - pass 13,627 vs 13,718 on v0.3.0.
-  - 210 dists pass on v0.3.0 and not here (`survey-lost-vs-v0.3.0.txt`); 119
+  - 210 dists pass on v0.3.0 and not here (`ithreads-sdk-survey-lost.md`); 119
     pass here only.
   - Not triaged yet. About 25 are stale infra failures (disk full during the
     run) that the rerun did not reschedule, and 52 are blocked by others.
@@ -147,10 +147,10 @@ those.
 
 | # | Task | State |
 |---|------|-------|
-| 1 | Triage the 210 dists in `survey-lost-vs-v0.3.0.txt` (see the steps below) | not started |
+| 1 | Triage the 210 dists in `ithreads-sdk-survey-lost.md` (see the steps below) | not started |
 | 2 | Static-build survey; Linux non-root `go test ./...` | not started |
 | 3 | Design decisions (below) | waiting on the maintainer |
-| 4 | Remove `docs/wip/`. Split the commits/PRs. Grep for internal names. Ask before opening PRs (perl-wasm first) | not started |
+| 4 | Remove `issues/ithreads-sdk*.md`. Split the commits/PRs. Grep for internal names. Ask before opening PRs (perl-wasm first) | not started |
 | 5 | After perlwasm2go is released: drop the replace, compare the perl.wasm hash, rerun downstream tests on all platforms | not started |
 
 Steps for task 1:
