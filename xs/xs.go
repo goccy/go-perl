@@ -432,6 +432,7 @@ type state struct {
 	ppInvoke     uintptr // __goperl_pp_invoke
 	dtorInvoke   uintptr // __goperl_dtor_invoke
 	svtInvoke    uintptr // __goperl_svt_invoke
+	svtDupInvoke uintptr // __goperl_svt_dup_invoke
 	xsInvoke     uintptr // __goperl_xs_invoke
 	xsEpilogue   uintptr // __goperl_xs_epilogue
 	perlioInvoke uintptr // __goperl_perlio_invoke
@@ -509,6 +510,7 @@ func (s *state) adoptClone(clone *internal.Perl) error {
 		ppInvoke:      s.ppInvoke,
 		dtorInvoke:    s.dtorInvoke,
 		svtInvoke:     s.svtInvoke,
+		svtDupInvoke:  s.svtDupInvoke,
 		xsInvoke:      s.xsInvoke,
 		xsEpilogue:    s.xsEpilogue,
 		perlioInvoke:  s.perlioInvoke,
@@ -580,7 +582,10 @@ func (s *state) adoptClone(clone *internal.Perl) error {
 	if err := clone.SetProcessMemoryHandler(readProcessMemory); err != nil {
 		return err
 	}
-	return clone.SetDestructorHandler(cs.dtorFired)
+	if err := clone.SetDestructorHandler(cs.dtorFired); err != nil {
+		return err
+	}
+	return cs.dupMagic()
 }
 
 // readProcessMemory reads memory of this process that is not the
@@ -950,6 +955,13 @@ func (s *state) bind(path string, resolve func(string) (uintptr, error)) error {
 		s.svtInvoke = fn
 		s.mu.Unlock()
 	}
+	dupFn, err := resolve("__goperl_svt_dup_invoke")
+	if err != nil {
+		return fmt.Errorf("%s: XS SDK entry __goperl_svt_dup_invoke: %w", path, err)
+	}
+	s.mu.Lock()
+	s.svtDupInvoke = dupFn
+	s.mu.Unlock()
 	if fn, err := resolve("__goperl_xs_invoke"); err == nil {
 		s.mu.Lock()
 		s.xsInvoke = fn
@@ -1468,7 +1480,9 @@ const (
 	vtblOffClear = 24
 	vtblOffFree  = 32
 	vtblOffCopy  = 40
+	vtblOffDup   = 48
 	vtblOffLocal = 56
+	mgfDup       = 0x10 // MGf_DUP
 	mgfLocal     = 0x20 // MGf_LOCAL
 	// MGf_REFCOUNTED: the MAGIC holds a reference on its mg_obj.
 	mgfRefcounted = 0x02
@@ -1580,6 +1594,68 @@ func lastMagicHolder(node []byte) bool {
 	}
 	delete(magicShares.holders, id)
 	return true
+}
+
+// dupMagic runs, in the copy of an instance this state is, the svt_dup of
+// every MAGIC of its mirror chains that asks for it (MGf_DUP), as perl runs
+// it for a new thread: the module gives the copy state of its own. Such a
+// MAGIC is no longer a holder of what the original holds (magicShares): its
+// own svt_free releases what its svt_dup made.
+func (s *state) dupMagic() error {
+	s.mu.Lock()
+	var dups []uintptr
+	for _, rec := range s.magicBySV {
+		for mg := rec.head; mg != 0; {
+			node := copyIn(mg, mgAllocSize)
+			if node[mgOffFlags]&mgfDup != 0 {
+				dups = append(dups, mg)
+			}
+			mg = uintptr(binary.LittleEndian.Uint64(node[mgOffMore:]))
+		}
+	}
+	s.mu.Unlock()
+	for _, mg := range dups {
+		ran, msg, died := s.callSvtDup(mg)
+		if died {
+			return fmt.Errorf("xs: svt_dup of a native module died: %s", msg)
+		}
+		if !ran {
+			continue
+		}
+		node := copyIn(mg, mgAllocSize)
+		lastMagicHolder(node)
+		pokeBytes(mg+mgOffShare, make([]byte, 8))
+	}
+	return nil
+}
+
+// callSvtDup runs the svt_dup of the MAGIC at mg, if its vtable has one;
+// ran says it did, and died that it died, with the message msg.
+func (s *state) callSvtDup(mg uintptr) (ran bool, msg string, died bool) {
+	node := copyIn(mg, mgSize)
+	vtbl := uintptr(binary.LittleEndian.Uint64(node[mgOffVirtual:]))
+	if vtbl == 0 {
+		return false, "", false
+	}
+	fn := uintptr(binary.LittleEndian.Uint64(copyIn(vtbl+vtblOffDup, 8)))
+	s.mu.Lock()
+	invoke := s.svtDupInvoke
+	s.mu.Unlock()
+	if fn == 0 || invoke == 0 {
+		return false, "", false
+	}
+	f, fp := s.bootFrame()
+	defer unpinFrame(fp)
+	runtime.LockOSThread()
+	prevThread, prevInterrupt, entered := s.enterNative()
+	ok := ccall.Invoke(invoke, fp, fn, mg)
+	s.leaveNative(prevThread, prevInterrupt, entered)
+	s.jumpCaught(f)
+	runtime.UnlockOSThread()
+	if uint32(ok) == 0 {
+		return true, f.errString(), true
+	}
+	return true, "", false
 }
 
 func (s *state) magicExt(f *cFrame, sv, obj uint64, how int32, vtbl, namePtr uintptr, namLen int64) uintptr {

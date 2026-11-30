@@ -1296,8 +1296,8 @@ static void goperl_pio_restore_errno(PerlIO *f) {
 }
 #define PerlIO_save_errno(f) goperl_pio_save_errno(f)
 #define PerlIO_restore_errno(f) goperl_pio_restore_errno(f)
-#define Perl_PerlIO_save_errno(f) goperl_pio_save_errno(f)
-#define Perl_PerlIO_restore_errno(f) goperl_pio_restore_errno(f)
+#define Perl_PerlIO_save_errno(...) GOPERL_LONG_CALL(PerlIO_save_errno, GOPERL_THX_DROP(__VA_ARGS__))
+#define Perl_PerlIO_restore_errno(...) GOPERL_LONG_CALL(PerlIO_restore_errno, GOPERL_THX_DROP(__VA_ARGS__))
 /* the mode of the handle as perl writes it into buf */
 static char *PerlIO_modestr(PerlIO *f, char *buf) {
     goperl_frame_t *const gf = goperl_cur_frame_v;
@@ -1309,17 +1309,17 @@ static char *PerlIO_modestr(PerlIO *f, char *buf) {
     buf[i] = 0;
     return buf;
 }
-static int goperl_pio_apply_layers_view(goperl_frame_t *gf, PerlIO *h, const char *mode,
+static int goperl_pio_apply_layers_view(goperl_frame_t *gf, pTHX_ PerlIO *h, const char *mode,
                                         const char *names) {
-    const int r = (PerlIO_apply_layers)(h, mode, names);
+    const int r = (PerlIO_apply_layers)(aTHX_ h, mode, names);
     goperl_pio_view_again(gf, h);
     return r;
 }
 /* variadic: an argument may expand to more than one, as with perl's */
 #define PerlIO_apply_layers(...) goperl_pio_apply_layers_view(_gof, __VA_ARGS__)
-static int goperl_pio_binmode_view(goperl_frame_t *gf, PerlIO *h, int iotype, int omode,
+static int goperl_pio_binmode_view(goperl_frame_t *gf, pTHX_ PerlIO *h, int iotype, int omode,
                                    const char *names) {
-    const int r = (PerlIO_binmode)(h, iotype, omode, names);
+    const int r = (PerlIO_binmode)(aTHX_ h, iotype, omode, names);
     goperl_pio_view_again(gf, h);
     return r;
 }
@@ -1537,6 +1537,7 @@ static uint64_t goperl_pio_word(const unsigned char *req, uint32_t reqlen, uint3
 GOPERL_C __attribute__((weak, visibility("default"), used)) int32_t
 __goperl_perlio_invoke(goperl_frame_t *f, void *funcs_v, const unsigned char *req, uint32_t reqlen,
                        unsigned char *resp, uint32_t respcap) {
+    dTHXa(f->inst);
     PerlIO_funcs *const tab = (PerlIO_funcs *)funcs_v;
     jmp_buf jb;
     int32_t mark = -1;

@@ -3,9 +3,10 @@
  * by hand).
  *
  * Perl names every public function of its API Perl_<name> as well; code
- * calls it so, Perl_av_push(aTHX_ av, sv), where aTHX_ is nothing in a perl
- * without MULTIPLICITY, as this one is. A long name is a function with
- * perl's prototype over the short name the SDK provides, inline only: a
+ * calls it so, Perl_av_push(aTHX_ av, sv), with the interpreter first, which
+ * the SDK's short names do not take (GOPERL_THX_DROP). A long name is a
+ * function with perl's prototype over the short name the SDK provides,
+ * inline only: a
  * module that has a copy of the function of its own (a copy of perl's
  * source) defines it in the same unit, and its definition is the one
  * compiled. Where no such function can be written (a variable argument
@@ -15,9 +16,6 @@
 /* the inline functions call the SDK's static ones */
 #pragma GCC system_header
 
-#define GOPERL_THX_DROP(...) __VA_ARGS__
-/* the arguments are expanded before the short name's macro takes them */
-#define GOPERL_LONG_CALL(f, ...) f(__VA_ARGS__)
 
 static inline __attribute__((always_inline, unused)) SV *
 goperl_long_amagic_call(SV * goperl_a0, SV * goperl_a1, int goperl_a2, int goperl_a3) { return amagic_call(goperl_a0, goperl_a1, goperl_a2, goperl_a3); }

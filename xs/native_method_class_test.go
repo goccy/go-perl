@@ -11,7 +11,8 @@ import "testing"
 // reference counts kept by the module). Before, the op's shadow had no
 // class and a stored one stayed in the shadow. The expected string is what
 // perl prints with the same module code; a perl with threads keeps the
-// class in the sub's pad, where the module reads and stores it then.
+// class in the sub's pad, where the module reads it, and stores it in the
+// pad in use, as cMETHOPx_rclass does.
 const methodClassSource = `#include "EXTERN.h"
 #include "perl.h"
 #include "XSUB.h"
@@ -45,13 +46,22 @@ XS(XS_MyMcls_class) {
     ST(0) = sv_2mortal(*slot ? newSVsv(*slot) : newSVpvs("none"));
     XSRETURN(1);
 }
+/* reclass(class): the method_redir op of the sub that calls this names the
+ * class from now on */
 XS(XS_MyMcls_reclass) {
     dXSARGS;
     SV **slot, *old;
-    if (items != 2) croak_xs_usage(cv, "code, class");
-    slot = MyMcls_slot(aTHX_ (CV *)SvRV(ST(0)));
+    OP *o;
+    if (items != 1) croak_xs_usage(cv, "class");
+    o = MyMcls_find(aTHX_ CvROOT(find_runcv(NULL)), OP_METHOD_REDIR);
+    if (!o) croak("no method_redir op");
+#ifdef USE_ITHREADS
+    slot = &PAD_SVl(cMETHOPx(o)->op_rclass_targ);
+#else
+    slot = &cMETHOPx(o)->op_rclass_sv;
+#endif
     old = *slot;
-    *slot = newSVsv(ST(1));
+    *slot = newSVsv(ST(0));
     SvREFCNT_dec(old);
     XSRETURN_EMPTY;
 }
@@ -69,12 +79,11 @@ func TestNativeClassOfAMethodOp(t *testing.T) {
 	got := requireModule(t, "MyMcls", so, `package First { sub who { "first" } }
 package Second { sub who { "second" } }
 my $obj = bless {}, "Main";
-my $call = sub { $obj->First::who() };
+my $call = sub { MyMcls::reclass($_[0]) if @_; $obj->First::who() };
 my @r = (MyMcls::class($call), $call->());
-MyMcls::reclass($call, "Second");
-push @r, MyMcls::class($call), $call->(), $call->();
+push @r, $call->("Second"), MyMcls::class($call), $call->();
 join "|", @r`)
-	want := "First|first|Second|second|second"
+	want := "First|first|second|Second|second"
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}

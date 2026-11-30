@@ -131,7 +131,7 @@ static NV goperl_drand01(goperl_frame_t *f) {
 #define seedDrand01(x) \
     ((void)goperl_op3(GOPERL_OP_CALL, 0, ((uint64_t)(Rand_seed_t)(x) << 2) | 1, 19))
 #define seed() ((UV)goperl_op3(GOPERL_OP_CALL, 0, 2, 19))
-#define Perl_seed(ctx) seed()
+#define Perl_seed(...) GOPERL_LONG_CALL(seed, GOPERL_THX_DROP(__VA_ARGS__))
 #define GOPERL_PL_SRAND_CALLED 78
 #define GOPERL_PL_SV_COUNT 79
 #define GOPERL_PL_SIG_PENDING 80
@@ -213,8 +213,7 @@ static I32 goperl_sv_cmp_locale_fn(pTHX_ SV *a, SV *b) __attribute__((unused));
                                                : goperl_hckl_len_),         \
                  (goperl_hckl_len_ < 0 ? HVhek_UTF8 : 0), (action), (val),  \
                  (hash)); })
-#define Perl_hv_common_key_len(ctx, hv, key, klen, action, val, hash) \
-    hv_common_key_len((hv), (key), (klen), (action), (val), (hash))
+#define Perl_hv_common_key_len(...) GOPERL_LONG_CALL(hv_common_key_len, GOPERL_THX_DROP(__VA_ARGS__))
 /* The slots of a glob made on demand, by their old names: each returns the
  * glob. */
 #define gv_SVadd(gv) ({ GV *const goperl_gva_ = (GV *)(gv); (void)GvSVn(goperl_gva_); goperl_gva_; })
@@ -1322,17 +1321,33 @@ static inline UV goperl_cast_uv(NV f) {
 #define PERL_MIN(a, b) ((a) < (b) ? (a) : (b))
 #define C_ARRAY_END(a) ((a) + (sizeof(a) / sizeof((a)[0])))
 
-/* A perl built without ithreads compiles its locking macros away; the
- * embedded interpreter is such a perl. */
-#define MUTEX_INIT(m) NOOP
-#define MUTEX_LOCK(m) NOOP
-#define MUTEX_UNLOCK(m) NOOP
-#define MUTEX_DESTROY(m) NOOP
-#define COND_INIT(c) NOOP
-#define COND_SIGNAL(c) NOOP
-#define COND_BROADCAST(c) NOOP
-#define COND_WAIT(c, m) NOOP
-#define COND_DESTROY(c) NOOP
+/* The locks of a perl with ithreads, around what a module's instances share
+ * (USE_ITHREADS): instances run native code at once, on threads of their
+ * own. A failure is a panic, as perl's. The interpreter's own locks are
+ * the guest's. */
+typedef pthread_mutex_t perl_mutex;
+typedef pthread_cond_t perl_cond;
+static inline __attribute__((unused)) void goperl_lock_ensure(int rc, const char *what) {
+    if (rc == 0) return;
+    if (goperl_cur_frame_v) goperl_croakf(goperl_cur_frame_v, "panic: %s (%d)", what, rc);
+    abort();
+}
+#define MUTEX_INIT(m) goperl_lock_ensure(pthread_mutex_init((m), NULL), "MUTEX_INIT")
+#define MUTEX_LOCK(m) goperl_lock_ensure(pthread_mutex_lock(m), "MUTEX_LOCK")
+#define MUTEX_UNLOCK(m) goperl_lock_ensure(pthread_mutex_unlock(m), "MUTEX_UNLOCK")
+#define MUTEX_DESTROY(m) goperl_lock_ensure(pthread_mutex_destroy(m), "MUTEX_DESTROY")
+#define COND_INIT(c) goperl_lock_ensure(pthread_cond_init((c), NULL), "COND_INIT")
+#define COND_SIGNAL(c) goperl_lock_ensure(pthread_cond_signal(c), "COND_SIGNAL")
+#define COND_BROADCAST(c) goperl_lock_ensure(pthread_cond_broadcast(c), "COND_BROADCAST")
+#define COND_WAIT(c, m) goperl_lock_ensure(pthread_cond_wait((c), (m)), "COND_WAIT")
+#define COND_DESTROY(c) goperl_lock_ensure(pthread_cond_destroy(c), "COND_DESTROY")
+/* perl's locks of the process that modules take around what their
+ * instances share (MY_CXT's setup, op reference counts): one per module
+ * here, as each guards the module's own state */
+GOPERL_C __attribute__((weak, visibility("hidden"))) perl_mutex PL_my_ctx_mutex =
+    PTHREAD_MUTEX_INITIALIZER;
+GOPERL_C __attribute__((weak, visibility("hidden"))) perl_mutex PL_op_mutex =
+    PTHREAD_MUTEX_INITIALIZER;
 #define OP_REFCNT_LOCK NOOP
 #define OP_REFCNT_UNLOCK NOOP
 #define OP_CHECK_MUTEX_LOCK NOOP
@@ -1349,9 +1364,9 @@ static inline UV goperl_cast_uv(NV f) {
 #define dTHXoa(x) dTHXa(x)
 #define PERL_SET_CONTEXT(i) NOOP
 #define PERL_SET_THX(i) NOOP
-/* perl without MULTIPLICITY has no context to get (DBI prints it, and
+/* the interpreter of the current native call (DBI prints it, and
  * Net::DNS::Native compares the one it kept with it) */
-#define PERL_GET_THX ((void *)NULL)
+#define PERL_GET_THX goperl_interp_cur()
 #define PERL_GET_INTERP PERL_GET_CONTEXT
 #define dSAVEDERRNO int goperl_saved_errno
 #define dSAVE_ERRNO int goperl_saved_errno = errno
@@ -2118,7 +2133,7 @@ static void goperl_vwarner_args(goperl_frame_t *f, U32 cat, const char *pat, va_
     goperl_text_op(f, &t, GOPERL_OP_SV_STR, cat, GOPERL_TEXT_ARG(&t, 0), (uint64_t)(GOPERL_SVSTR_WARNER));
 }
 #define vwarner(cat, pat, args) goperl_vwarner_args(_gof, (cat), (pat), (args))
-#define Perl_vwarner(cat, pat, args) goperl_vwarner_args(_gof, (cat), (pat), (args))
+#define Perl_vwarner(...) GOPERL_LONG_CALL(goperl_vwarner_args, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 static char *goperl_vform(goperl_frame_t *f, const char *pat, va_list *args)
     __attribute__((unused));
 static char *goperl_vform(goperl_frame_t *f, const char *pat, va_list *args) {
@@ -2615,7 +2630,7 @@ typedef char goperl_iv_is_pointer_width
 #define save_long(p) goperl_save_int8(_gof, (void *)(p))
 #define save_iv(p) goperl_save_int8(_gof, (void *)(p))
 #define save_strlen(p) goperl_save_int8(_gof, (void *)(p))
-#define Perl_save_strlen(p) save_strlen(p)
+#define Perl_save_strlen(...) GOPERL_LONG_CALL(save_strlen, GOPERL_THX_DROP(__VA_ARGS__))
 /* $@ made the empty string, as perl's CLEAR_ERRSV leaves it */
 #define CLEAR_ERRSV() STMT_START { sv_setpvs(ERRSV, ""); SvPOK_only(ERRSV); } STMT_END
 #define CvSIGNATURE(cv) (CvFLAGS(cv) & CVf_SIGNATURE)
@@ -3066,10 +3081,10 @@ static Size_t goperl_strlcpy(char *dst, const char *src, Size_t size) {
 #define warn_nocontext warn
 #define Perl_warn_nocontext warn
 #define Perl_die Perl_croak
-#define Perl_newSVpvf(...) goperl_newSVpvf(_gof, __VA_ARGS__)
-#define Perl_sv_setpvf(...) goperl_sv_setpvf(_gof, __VA_ARGS__)
-#define Perl_sv_catpvf(...) goperl_sv_catpvf(_gof, __VA_ARGS__)
-#define warner(cat, ...) Perl_warner(aTHX_(cat), __VA_ARGS__)
+#define Perl_newSVpvf(...) GOPERL_LONG_CALL(goperl_newSVpvf, _gof, GOPERL_THX_DROP(__VA_ARGS__))
+#define Perl_sv_setpvf(...) GOPERL_LONG_CALL(goperl_sv_setpvf, _gof, GOPERL_THX_DROP(__VA_ARGS__))
+#define Perl_sv_catpvf(...) GOPERL_LONG_CALL(goperl_sv_catpvf, _gof, GOPERL_THX_DROP(__VA_ARGS__))
+#define warner(cat, ...) Perl_warner(goperl_interp_cur(), (cat), __VA_ARGS__)
 
 /* The fields of a hash key (hv.h); the flags byte follows the key's NUL. */
 #define HEK_KEY(hek) ((hek)->hek_key)
@@ -3327,7 +3342,7 @@ static char *goperl_new_warnings_bitfield(goperl_frame_t *f, char *buffer,
     return (char *)goperl_guest_mem(
         f, goperl_do_op3(f, GOPERL_OP_CALL, old, (uint64_t)size, (uint64_t)(GOPERL_CALL_NEW_WARNINGS), bits, (uint64_t)size));
 }
-#define Perl_new_warnings_bitfield(...) goperl_new_warnings_bitfield(_gof, __VA_ARGS__)
+#define Perl_new_warnings_bitfield(...) GOPERL_LONG_CALL(goperl_new_warnings_bitfield, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 #define new_warnings_bitfield(buffer, bits, size) \
     goperl_new_warnings_bitfield(_gof, (buffer), (bits), (size))
 
@@ -3382,7 +3397,7 @@ static void goperl_dounwind(goperl_frame_t *f, I32 cxix) {
     goperl_do_op3(f, GOPERL_OP_CX, 0, (uint64_t)(int64_t)cxix, (uint64_t)(GOPERL_CX_DOUNWIND), 0, 0);
 }
 #define dounwind(cxix) goperl_dounwind(_gof, (cxix))
-#define Perl_dounwind(...) goperl_dounwind(_gof, __VA_ARGS__)
+#define Perl_dounwind(...) GOPERL_LONG_CALL(goperl_dounwind, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 #define cxstack_max \
     ((I32)(int64_t)goperl_op3(GOPERL_OP_CX, 0, 0, GOPERL_CX_MAX))
 #define CX_CUR() (&cxstack[cxstack_ix])
@@ -3995,7 +4010,7 @@ static SSize_t goperl_unpackstring(goperl_frame_t *f, const char *pat, const cha
  * it the context and frees it after calling back into Perl. The
  * interpreter the program runs in is not native code's to free. */
 static inline __attribute__((unused)) PerlInterpreter *goperl_perl_alloc(void) {
-    return (PerlInterpreter *)calloc(1, sizeof(void *));
+    return (PerlInterpreter *)calloc(1, sizeof(PerlInterpreter));
 }
 static inline __attribute__((unused)) void goperl_perl_free(PerlInterpreter *i) {
     if (i && i == goperl_interp_cur()) (void)GOPERL_NO_EMBEDDING("perl_free");
@@ -4155,7 +4170,7 @@ static GOPERL_OP_BUILDER OP *goperl_newunop_aux(goperl_frame_t *f, I32 type, I32
     goperl_newunop_aux(_gof, (type), (flags), (OP *)(first), (UNOP_AUX_item *)(aux))
 /* An SV in an item is an address of the interpreter's, and a module's own
  * items hold the same handles. */
-#define UNOP_AUX_item_sv(item) GOPERL_SV((item)->uv)
+#define UNOP_AUX_item_sv(item) goperl_aux_item_sv(_gof, (item))
 
 /* ---- pads: goperl_compiler.h ---------------------------------------------------- */
 #define GOPERL_PL_CURPAD 69
@@ -4789,7 +4804,7 @@ static int goperl_bytes_cmp_utf8(goperl_frame_t *f, const U8 *b, STRLEN blen, co
                     if ((c1 & 0xc0) == 0x80) {
                         c = (U8)(((c & 0x03) << 6) | (c1 & 0x3f));
                     } else {
-                        Perl_ck_warner_d(WARN_UTF8,
+                        Perl_ck_warner_d(goperl_interp_cur(), WARN_UTF8,
                             "Malformed UTF-8 character: \\x%02x\\x%02x (unexpected "
                             "non-continuation byte 0x%02x, immediately after start "
                             "byte 0x%02x; need 2 bytes, got 1)%s%s",
@@ -4797,7 +4812,7 @@ static int goperl_bytes_cmp_utf8(goperl_frame_t *f, const U8 *b, STRLEN blen, co
                         return -2;
                     }
                 } else {
-                    Perl_ck_warner_d(WARN_UTF8,
+                    Perl_ck_warner_d(goperl_interp_cur(), WARN_UTF8,
                         "Malformed UTF-8 character (unexpected end of string)%s%s",
                         PL_op ? " in " : "", PL_op ? OP_DESC(PL_op) : "");
                     return -2;
@@ -5370,17 +5385,17 @@ static void goperl_save_pushi32ptr(goperl_frame_t *f, I32 i, const void *ptr, in
     *ixp += 3;
 }
 #define save_pushptr(ptr, type) goperl_save_pushptr(_gof, (const void *)(ptr), (int)(type))
-#define Perl_save_pushptr(ptr, type) save_pushptr(ptr, type)
+#define Perl_save_pushptr(...) GOPERL_LONG_CALL(save_pushptr, GOPERL_THX_DROP(__VA_ARGS__))
 #define save_pushptrptr(p1, p2, type) \
     goperl_save_pushptrptr(_gof, (const void *)(p1), (const void *)(p2), (int)(type))
-#define Perl_save_pushptrptr(p1, p2, type) save_pushptrptr(p1, p2, type)
+#define Perl_save_pushptrptr(...) GOPERL_LONG_CALL(save_pushptrptr, GOPERL_THX_DROP(__VA_ARGS__))
 #define save_pushi32ptr(i, ptr, type) \
     goperl_save_pushi32ptr(_gof, (I32)(i), (const void *)(ptr), (int)(type))
-#define Perl_save_pushi32ptr(i, ptr, type) save_pushi32ptr(i, ptr, type)
+#define Perl_save_pushi32ptr(...) GOPERL_LONG_CALL(save_pushi32ptr, GOPERL_THX_DROP(__VA_ARGS__))
 #define savestack_grow() SSCHECK(128)
-#define Perl_savestack_grow() savestack_grow()
+#define Perl_savestack_grow(...) GOPERL_LONG_CALL(savestack_grow, GOPERL_THX_DROP(__VA_ARGS__))
 #define savestack_grow_cnt(n) SSCHECK(n)
-#define Perl_savestack_grow_cnt(n) savestack_grow_cnt(n)
+#define Perl_savestack_grow_cnt(...) GOPERL_LONG_CALL(savestack_grow_cnt, GOPERL_THX_DROP(__VA_ARGS__))
 /* A string freed when the scope ends. A string of the interpreter's memory
  * goes on the save stack as perl's save_freepv pushes it (an entry taken
  * off is pushed again as it was: Future::AsyncAwait suspends and resumes a
@@ -5416,10 +5431,10 @@ static SSize_t goperl_save_alloc(goperl_frame_t *f, SSize_t size, I32 pad) {
     return start;
 }
 #define save_alloc(size, pad) goperl_save_alloc(_gof, (SSize_t)(size), (I32)(pad))
-#define Perl_save_alloc(size, pad) save_alloc(size, pad)
+#define Perl_save_alloc(...) GOPERL_LONG_CALL(save_alloc, GOPERL_THX_DROP(__VA_ARGS__))
 /* leave_scope (scope.c): the saves above base are undone, as LEAVE_SCOPE */
 #define leave_scope(base) LEAVE_SCOPE(base)
-#define Perl_leave_scope(base) leave_scope(base)
+#define Perl_leave_scope(...) GOPERL_LONG_CALL(leave_scope, GOPERL_THX_DROP(__VA_ARGS__))
 /* PL_DBgv, the glob *DB::DB (NULL unless the debugger is in), as it is
  * now (a value: the variables with a slot to store into are those below
  * GOPERL_PLSHADOW_MAX) */

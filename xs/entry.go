@@ -31,10 +31,11 @@ var entryNames = []string{
 	"free",
 	"fflush",
 	"setlocale",
+	"__goperl_svt_dup_invoke",
 }
 
 // entrySlots is the number of slots in an entry table.
-const entrySlots = 19
+const entrySlots = 20
 
 // entrySlotOf maps a name of entryNames to its slot.
 var entrySlotOf = func() map[string]int {

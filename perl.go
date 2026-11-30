@@ -202,6 +202,11 @@ func (p *Perl) Eval(ctx context.Context, src string) (Result, error) {
 // subsequent clones of the same instance reuse it, so p must not run
 // anything between clones of one batch either. The clone inherits p's
 // configuration (filesystem, environment, hooks) and its Go bindings.
+//
+// The clone is to the modules loaded what a new thread of perl with ithreads
+// is: native modules get their svt_dup hooks run for it, and the CLONE
+// method of every package that has or inherits one is called in it, with
+// the package's name, as perl calls it for a new thread.
 func (p *Perl) Clone() (*Perl, error) {
 	c := &Perl{}
 
@@ -225,7 +230,57 @@ func (p *Perl) Clone() (*Perl, error) {
 	raw.OnFork = c.adoptForkChild
 	c.raw = raw
 	c.bindDynaLoader()
+	if err := c.callCloneMethods(); err != nil {
+		return nil, errors.Join(err, c.Close())
+	}
 	return c, nil
+}
+
+// cloneMethods calls the CLONE method of every package that has or inherits
+// one, with the package's name, as perl does in a new thread. Only a package
+// with an @ISA (or every one, when UNIVERSAL has a CLONE) can inherit it.
+const cloneMethods = `{
+    my @todo = ('main::');
+    my %seen = ('main::' => 1);
+    my @pkgs = ('main');
+    while (defined(my $stash = shift @todo)) {
+        no strict 'refs';
+        for my $key (keys %{$stash}) {
+            next unless $key =~ /::\z/;
+            my $name = $stash eq 'main::' ? $key : $stash . $key;
+            next if $seen{$name}++;
+            push @todo, $name;
+            push @pkgs, substr($name, 0, -2);
+        }
+    }
+    # a method a package has itself, without the lookup that caches one in
+    # every package it looks in (which a copy would then hold privately)
+    my $own = sub {
+        no strict 'refs';
+        my $stash = \%{"$_[0]::"};
+        my $e = exists $stash->{CLONE} ? $stash->{CLONE} : return;
+        return ref $e eq 'CODE' ? $e : ref \$e eq 'GLOB' ? *{$e}{CODE} : undef;
+    };
+    my $everywhere = $own->('UNIVERSAL');
+    for my $pkg (@pkgs) {
+        no strict 'refs';
+        my $clone = $own->($pkg);
+        $clone ||= UNIVERSAL::can($pkg, 'CLONE')
+            if $everywhere || (exists ${"${pkg}::"}{ISA} && @{"${pkg}::ISA"});
+        $clone->($pkg) if $clone;
+    }
+}
+1`
+
+func (p *Perl) callCloneMethods() error {
+	r, err := p.Eval(context.Background(), cloneMethods)
+	if err != nil {
+		return fmt.Errorf("perl: CLONE methods of the clone: %w", err)
+	}
+	if r.Error != nil {
+		return fmt.Errorf("perl: CLONE method of the clone died: %w", r.Error)
+	}
+	return nil
 }
 
 // Close finalizes the instance. The Perl must not be used afterward: every

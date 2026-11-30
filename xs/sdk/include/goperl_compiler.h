@@ -797,7 +797,7 @@ static __attribute__((unused)) PADNAME **goperl_padnamelist_store(goperl_frame_t
 #define padnew_SAVESUB 4
 #define pad_new(flags) \
     goperl_padlist_shadow(_gof, GOPERL_INTERNAL(_gof, GOPERL_INT_PAD_NEW, 0, (int)(flags)))
-#define Perl_pad_new(ctx, flags) pad_new(flags)
+#define Perl_pad_new(...) GOPERL_LONG_CALL(pad_new, GOPERL_THX_DROP(__VA_ARGS__))
 #define pad_findmy_pv(name, flags)                                         \
     ({ const char *const goperl_pfp_name_ = (name);                        \
        pad_findmy_pvn(goperl_pfp_name_, __builtin_strlen(goperl_pfp_name_), (flags)); })
@@ -900,8 +900,10 @@ static __attribute__((unused)) int goperl_plshadow_out(goperl_frame_t *f, int id
         return 1;
     }
     if (id == GOPERL_PL_MULTIDEREF_PC) {
-        /* the items of an op's auxiliary data are the interpreter's */
+        /* the items of an op's auxiliary data are the interpreter's, or
+         * a copy of them */
         *out = goperl_guest_addr(f, (const void *)(uintptr_t)s->val);
+        if (!*out) *out = goperl_aux_guest_addr((const void *)(uintptr_t)s->val);
         if (s->val && !*out)
             goperl_croakf(f, "PL_multideref_pc points outside the interpreter's memory");
         return 1;
@@ -1615,8 +1617,8 @@ static __attribute__((unused)) void goperl_defer_error(goperl_frame_t *f, SV *er
 }
 #define defer_error(err) goperl_defer_error(_gof, (SV *)(err))
 #define qerror(err) goperl_defer_error(_gof, (SV *)(err))
-#define Perl_defer_error(...) goperl_defer_error(_gof, __VA_ARGS__)
-#define Perl_qerror(...) goperl_defer_error(_gof, __VA_ARGS__)
+#define Perl_defer_error(...) GOPERL_LONG_CALL(goperl_defer_error, _gof, GOPERL_THX_DROP(__VA_ARGS__))
+#define Perl_qerror(...) GOPERL_LONG_CALL(goperl_defer_error, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 
 /* PL_multideref_pc is the item of a multideref's auxiliary data being run,
  * which native code running a multideref op of its own keeps up to date
@@ -1803,8 +1805,8 @@ static __attribute__((unused)) void goperl_filter_del(goperl_frame_t *f, filter_
 }
 #define filter_add(fn, datasv) goperl_filter_add(_gof, (filter_t)(fn), (SV *)(datasv))
 #define filter_del(fn) goperl_filter_del(_gof, (filter_t)(fn))
-#define Perl_filter_add(...) goperl_filter_add(_gof, __VA_ARGS__)
-#define Perl_filter_del(...) goperl_filter_del(_gof, __VA_ARGS__)
+#define Perl_filter_add(...) GOPERL_LONG_CALL(goperl_filter_add, _gof, GOPERL_THX_DROP(__VA_ARGS__))
+#define Perl_filter_del(...) GOPERL_LONG_CALL(goperl_filter_del, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 /* The next filter fills the buffer: the interpreter's filter_read. (A
  * module with a filter_read of its own, as Devel::Declare's copy of toke.c
  * has, gets the interpreter's for filter_read all the same, as it does on
@@ -1846,7 +1848,7 @@ static __attribute__((unused)) char *goperl_sv_gets(goperl_frame_t *f, SV *sv, P
     return SvPVX(sv);
 }
 #define sv_gets(sv, fp, append) goperl_sv_gets(_gof, (SV *)(sv), (PerlIO *)(fp), (I32)(append))
-#define Perl_sv_gets(...) goperl_sv_gets(_gof, __VA_ARGS__)
+#define Perl_sv_gets(...) GOPERL_LONG_CALL(goperl_sv_gets, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 
 /* The run loop, PL_runops: the interpreter's own (which runs from PL_op
  * when native code calls it), or one of native code. */
@@ -1957,9 +1959,9 @@ static __attribute__((unused)) Sighandler_t goperl_rsignal_state(int signo) {
     return (Sighandler_t)oact.sa_handler;
 }
 #define rsignal(signo, handler) goperl_rsignal(_gof, (signo), (Sighandler_t)(handler))
-#define Perl_rsignal(...) rsignal(__VA_ARGS__)
+#define Perl_rsignal(...) GOPERL_LONG_CALL(rsignal, GOPERL_THX_DROP(__VA_ARGS__))
 #define rsignal_state(signo) goperl_rsignal_state(signo)
-#define Perl_rsignal_state(...) rsignal_state(__VA_ARGS__)
+#define Perl_rsignal_state(...) GOPERL_LONG_CALL(rsignal_state, GOPERL_THX_DROP(__VA_ARGS__))
 
 /* save_svref: the value in a slot is saved, and a new one put there, as
  * `local` does to it. The slot must be one the interpreter knows the place
@@ -1984,7 +1986,7 @@ static __attribute__((unused)) SV *goperl_save_svref(goperl_frame_t *f, SV **spt
     return sv;
 }
 #define save_svref(sptr) goperl_save_svref(_gof, (SV **)(sptr))
-#define Perl_save_svref(...) save_svref(__VA_ARGS__)
+#define Perl_save_svref(...) GOPERL_LONG_CALL(save_svref, GOPERL_THX_DROP(__VA_ARGS__))
 
 /* scan_vstring: the v-string spelled from s up to e (v1.22.333, or 1.22.333)
  * becomes sv, with its vstring magic, as the parser makes it; the end of
@@ -2055,7 +2057,7 @@ static __attribute__((unused)) void goperl_blockhook_register(goperl_frame_t *f,
     t->bhk_told[t->nbhk] = hk->bhk_flags;
     t->nbhk++;
 }
-#define Perl_blockhook_register(...) goperl_blockhook_register(_gof, __VA_ARGS__)
+#define Perl_blockhook_register(...) GOPERL_LONG_CALL(goperl_blockhook_register, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 #define blockhook_register(hk) goperl_blockhook_register(_gof, (hk))
 /* A hook enabled or disabled after it was registered (BhkDISABLE) is
  * called by the interpreter as it is now. */
@@ -2072,13 +2074,14 @@ static void goperl_bhk_sync(goperl_frame_t *f) {
 enum { GOPERL_HOST_FILTER = 6, GOPERL_HOST_RUNOPS = 7, GOPERL_HOST_BHK = 8 };
 static int32_t goperl_host_invoke_fn(goperl_frame_t *f, const goperl_gword_t *req,
                                      uint32_t reqlen, goperl_gword_t *resp) {
+    dTHXa(f->inst);
     /* req: [kind] and the kind's words; reqlen in bytes */
     switch (req[0]) {
     case GOPERL_HOST_FILTER: { /* [id][idx][buf][maxlen] -> [result] */
         if (reqlen < 40) goperl_croakf(f, "host call: short filter request");
         const filter_t fn = (filter_t)goperl_fn_of(f, (uint32_t)req[1]);
         goperl_flush(f);
-        resp[0] = (goperl_gword_t)(int64_t)fn((int)(int64_t)req[2], GOPERL_SV(req[3]),
+        resp[0] = (goperl_gword_t)(int64_t)fn(aTHX_ (int)(int64_t)req[2], GOPERL_SV(req[3]),
                                               (int)(int64_t)req[4]);
         return 8;
     }
@@ -2089,7 +2092,7 @@ static int32_t goperl_host_invoke_fn(goperl_frame_t *f, const goperl_gword_t *re
         /* The ops the loop runs work on the interpreter's stack, which the
          * frame has (the pp function of a custom op, LRU::Cache's, is the
          * module's own, which the loop calls itself) */
-        fn();
+        fn(aTHX);
         return 0;
     }
     case GOPERL_HOST_SIGHANDLER: { /* [id][signal of the interpreter's] */
@@ -2108,19 +2111,19 @@ static int32_t goperl_host_invoke_fn(goperl_frame_t *f, const goperl_gword_t *re
         goperl_flush(f);
         switch (req[2]) {
         case 0:
-            if (BhkENTRY(hk, bhk_start)) hk->bhk_start((int)(int64_t)req[3]);
+            if (BhkENTRY(hk, bhk_start)) hk->bhk_start(aTHX_ (int)(int64_t)req[3]);
             break;
         case 1:
         case 2:
             o = req[3] ? goperl_op_describe(f, req[3], GOPERL_OPDUMP_SUBTREE) : (OP *)0;
-            if (req[2] == 1 && BhkENTRY(hk, bhk_pre_end)) hk->bhk_pre_end(&o);
-            if (req[2] == 2 && BhkENTRY(hk, bhk_post_end)) hk->bhk_post_end(&o);
+            if (req[2] == 1 && BhkENTRY(hk, bhk_pre_end)) hk->bhk_pre_end(aTHX_ &o);
+            if (req[2] == 2 && BhkENTRY(hk, bhk_post_end)) hk->bhk_post_end(aTHX_ &o);
             if (o && !o->gop)
                 goperl_croakf(f, "a block hook returned an op that is not the interpreter's");
             break;
         case 3:
             o = req[3] ? goperl_op_describe(f, req[3], GOPERL_OPDUMP_SUBTREE) : (OP *)0;
-            if (BhkENTRY(hk, bhk_eval)) hk->bhk_eval(o);
+            if (BhkENTRY(hk, bhk_eval)) hk->bhk_eval(aTHX_ o);
             break;
         default:
             goperl_croakf(f, "host call: unknown block hook %u", (unsigned)req[2]);
@@ -2149,7 +2152,7 @@ static __attribute__((unused)) void goperl_lex_at(goperl_frame_t *f, int sel, co
     ((char *)goperl_guest_mem(_gof, goperl_op0(GOPERL_OP_LEX, GOPERL_LEX_GROW_LINESTR, (STRLEN)(len))))
 #define lex_next_chunk(flags) \
     ((bool)goperl_op0(GOPERL_OP_LEX, GOPERL_LEX_NEXT_CHUNK, (U32)(flags)))
-#define Perl_lex_unstuff(ctx, ptr) lex_unstuff(ptr)
+#define Perl_lex_unstuff(...) GOPERL_LONG_CALL(lex_unstuff, GOPERL_THX_DROP(__VA_ARGS__))
 
 /* -n and -p, which the end of the program's text closes the loop of. */
 #define GOPERL_PL_MINUS_N 97
@@ -2179,7 +2182,7 @@ static __attribute__((unused)) bool goperl_sv_cat_decode(goperl_frame_t *f, SV *
 }
 #define sv_cat_decode(dsv, enc, ssv, offset, tstr, tlen) \
     goperl_sv_cat_decode(_gof, (SV *)(dsv), (SV *)(enc), (SV *)(ssv), (offset), (char *)(tstr), (int)(tlen))
-#define Perl_sv_cat_decode(...) goperl_sv_cat_decode(_gof, __VA_ARGS__)
+#define Perl_sv_cat_decode(...) GOPERL_LONG_CALL(goperl_sv_cat_decode, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 /* The encoding of the program's text: gone from perl (the encoding pragma
  * no longer sets it), as perl.h says outside the core. */
 #define PL_encoding ((SV *)NULL)

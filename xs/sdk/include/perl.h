@@ -12,10 +12,10 @@
  * v3 models enough of the interpreter surface for stack-driven, MAGIC-using,
  * pp-poking XS (the Text::Xslate class of module):
  *
- *   - Context: as in perl built without MULTIPLICITY, pTHX is void and
- *     aTHX nothing; what a native call works on is its frame, which the
- *     loader's entries make current (goperl_cur_frame_v, per thread).
- *     XSUBs have perl's signature there: void xsub(CV* cv).
+ *   - Context: as in perl built with MULTIPLICITY, pTHX is the
+ *     interpreter, which is the instance; what a native call works on is
+ *     its frame, which the loader's entries make current
+ *     (goperl_cur_frame_v, per thread).
  *   - The perl argument stack is UNIFIED with the frame: PL_stack_base /
  *     PL_stack_sp / marks live host-side (SV tokens widened to 64-bit), and
  *     guest operations exchange explicit token lists. dSP/PUSHMARK/PUTBACK/
@@ -183,7 +183,7 @@ static inline int *goperl_jb_onstack_if(int *jb, int savemask) {
     sigsetjmp(goperl_jb_onstack_if((jb), (savemask)), (savemask))
 #endif
 
-#define GOPERL_XS_ABI 43u
+#define GOPERL_XS_ABI 44u
 
 /* The width of a pointer, a size_t and an SSize_t of the interpreter, as
  * its structures hold them in its memory: it is LP64 (wasm64), like the
@@ -522,6 +522,14 @@ typedef struct goperl_hv HV;
 typedef struct goperl_gv GV;
 typedef struct goperl_io IO;
 typedef struct goperl_interp PerlInterpreter;
+/* The variables of an interpreter that code naming them in another one
+ * reads (threads: the immortals of the one it copies, &other_perl->Isv_undef,
+ * and its stack). There is no other interpreter here: perl_clone croaks
+ * first. */
+struct goperl_interp {
+    SV Isv_undef, Isv_no, Isv_yes, Isv_zero;
+    SV **Istack_base;
+};
 /* HE and HEK are perl's own (hv.h), laid out as the interpreter has them:
  * an entry the interpreter hands out (hv_fetch_ent, hv_store_ent,
  * hv_iternext, HvEITER, HvARRAY) is the entry itself, where it lies in the
@@ -718,50 +726,101 @@ enum {
 struct goperl_frame;
 typedef struct goperl_frame goperl_frame_t;
 
-/* The interpreter's context is that of a perl built without MULTIPLICITY,
- * as perl's default build is: functions take no context argument (pTHX is
- * void, aTHX is nothing), and a module compiles as it does against such a
- * perl, also where it picks its declarations by MULTIPLICITY or
- * PERL_IMPLICIT_CONTEXT (SWIG's wrappers, qsort comparators).
+/* The interpreter's context is that of a perl built with MULTIPLICITY (and
+ * ithreads, see USE_ITHREADS): functions take the interpreter as their
+ * first argument (pTHX, aTHX), and a module compiles the code it keeps for
+ * several interpreters in one process, which instances are. The
+ * interpreter is the instance (PERL_GET_CONTEXT): every entry point of the
+ * loader gives it to the module function it calls.
  *
  * What a native call works on is its frame, which the loader's entry
  * points make current before they call a module's function: the current
  * frame lives in goperl_cur_frame_v (per thread), maintained at every entry
  * and exit, and `_gof`, the name every SDK macro reads, is an alias for it.
- * So the interpreter's macros work in any function, as they do in perl
- * without MULTIPLICITY. */
-#define pTHX void
-#define pTHX_
-#define aTHX
-#define aTHX_
-#define dTHX dNOOP
-#define dTHXa(a) dNOOP
+ * The SDK reads the frame, not the argument: the argument is the frame's
+ * instance. */
+#define MULTIPLICITY 1
+#define PERL_IMPLICIT_CONTEXT 1
+#define tTHX PerlInterpreter *
+#define pTHX tTHX my_perl __attribute__((unused))
+#define pTHX_ pTHX,
+#define aTHX my_perl
+#define aTHX_ aTHX,
+#define dTHXa(a) tTHX my_perl __attribute__((unused)) = (tTHX)(a)
+#define dTHX dTHXa(goperl_interp_cur())
+#define aTHXa(a) ((void)(my_perl = (tTHX)(a)))
+/* the arguments of a long name (Perl_<name>) after the interpreter, which
+ * the short name does not take: the SDK reads the frame */
+#define GOPERL_THX_DROP(thx, ...) __VA_ARGS__
+/* the arguments are expanded before the short name's macro takes them */
+#define GOPERL_LONG_CALL(f, ...) f(__VA_ARGS__)
 /* the context of the system interface, which a perl without
  * PERL_IMPLICIT_SYS does not have (Tk's Event.xs declares it) */
 #define dTHXs dNOOP
-#define aTHXa(a) NOOP
 #define _gof goperl_cur_frame_v
-#define pTHX_1 1
-#define pTHX_2 2
-#define pTHX_3 3
-#define pTHX_4 4
-#define pTHX_5 5
-#define pTHX_6 6
-#define pTHX_7 7
-#define pTHX_8 8
-#define pTHX_9 9
-#define pTHX_10 10
-#define pTHX_11 11
-#define pTHX_12 12
+/* the positions of the arguments after the interpreter's (format checks) */
+#define pTHX_1 2
+#define pTHX_2 3
+#define pTHX_3 4
+#define pTHX_4 5
+#define pTHX_5 6
+#define pTHX_6 7
+#define pTHX_7 8
+#define pTHX_8 9
+#define pTHX_9 10
+#define pTHX_10 11
+#define pTHX_11 12
+#define pTHX_12 13
 /* Format checking is off: SVf is a custom marker the compiler must not
  * try to type-check. */
 #define __attribute__format__(x, y, z)
 
-/* Thread-clone parameter type (go-perl builds without ithreads, so CLONE
- * hooks never run; the type exists so vtables and CLONE code compile). */
+/* A copy of an instance (perl.Clone) is to a module what a new thread of
+ * perl with ithreads is: modules compile the code they keep for it (svt_dup
+ * hooks, CLONE subs, locks around state that instances running at once
+ * share). The loader calls svt_dup for the copy's MAGIC (MGf_DUP), and the
+ * CLONE methods run in the copy. */
+#define USE_ITHREADS 1
+/* What svt_dup is given. The copy's memory is the original's at the same
+ * addresses, so a pointer to the interpreter's data needs no translation
+ * (ptr_table_fetch and sv_dup give it back as it is). */
+#define CLONEf_COPY_STACKS 1
+#define CLONEf_KEEP_PTR_TABLE 2
+#define CLONEf_CLONE_HOST 4
+#define CLONEf_JOIN_IN 8
 typedef struct goperl_clone_params {
-    int unused;
+    struct av *stashes;
+    UV flags;
+    void *proto_perl;
+    void *new_perl;
+    struct av *unreferenced;
 } CLONE_PARAMS;
+/* The rest of what code for threads (threads, threads::shared) is built
+ * with. The interpreter has no threads: it calls none of these hooks, and
+ * what makes a thread croaks (perl_clone); such code loads its XS only in a
+ * perl with useithreads. The annotations of thread safety are perl's
+ * without clang's analysis. */
+#include <sched.h>
+#ifndef YIELD
+#define YIELD sched_yield()
+#endif
+#ifndef PERL_TSA_ACQUIRE
+#define PERL_TSA__(x)
+#define PERL_TSA_CAPABILITY(x)
+#define PERL_TSA_GUARDED_BY(x)
+#define PERL_TSA_PT_GUARDED_BY(x)
+#define PERL_TSA_REQUIRES(x)
+#define PERL_TSA_EXCLUDES(x)
+#define PERL_TSA_ACQUIRE(x)
+#define PERL_TSA_RELEASE(x)
+#define PERL_TSA_NO_TSA
+#endif
+GOPERL_C __attribute__((weak, visibility("hidden"))) int (*goperl_threadhook_v)(struct goperl_interp *) = 0;
+GOPERL_C __attribute__((weak, visibility("hidden"))) void (*goperl_lockhook_v)(struct goperl_interp *, SV *) = 0;
+GOPERL_C __attribute__((weak, visibility("hidden"))) void (*goperl_sharehook_v)(struct goperl_interp *, SV *) = 0;
+#define PL_threadhook goperl_threadhook_v
+#define PL_lockhook goperl_lockhook_v
+#define PL_sharehook goperl_sharehook_v
 
 struct magic;
 typedef struct magic MAGIC;
@@ -911,6 +970,10 @@ struct op {
     struct refcounted_he *cop_hints_hash;
     GV *cop_filegv;
     HV *cop_stash;
+    /* the id of the padlist whose pads have the slot of the op (op_padix,
+     * op_rclass_targ), as perl with threads keeps its glob or class: 0 for
+     * none (goperl_padslot_flush) */
+    U32 gop_padlist;
 };
 #define cUNOPx(o) ((UNOP *)(o))
 #define cUNOPo cUNOPx(o)
@@ -2292,6 +2355,12 @@ typedef struct goperl_shared {
     void *mro_metas; /* goperl_mrometa_t: the copies of the interpreter's
                       * mro metas HvMROMETA gave in this call of native code,
                       * in the arena */
+    void *cxts; /* goperl_cxts_t: the instance's MY_CXT of each module, by
+                 * the module's START_MY_CXT key (goperl_my_cxt) */
+    /* the SvMAGIC views of values other than svmagic_sv's, in the arena
+     * (goperl_svmagic_keep) */
+    struct goperl_svmagic_view *svmagic_views;
+    int32_t svmagic_nviews, svmagic_capviews;
 } goperl_shared_t;
 /* Copies made in one call of native code, found by the interpreter's
  * address of what they copy: chains of them, each copy beginning with the
@@ -3365,7 +3434,7 @@ static void goperl_vtext_p(goperl_frame_t *f, goperl_text_t *t, const char *fmt,
         }
     }
     if (goperl_missing)
-        Perl_ck_warner(WARN_MISSING, "Missing argument in %s",
+        Perl_ck_warner((PerlInterpreter *)f->inst, WARN_MISSING, "Missing argument in %s",
                        goperl_op_desc_now(f));
 }
 static void goperl_vtext(goperl_frame_t *f, goperl_text_t *t, const char *fmt,
@@ -4775,7 +4844,7 @@ static int goperl_svmagic_gone(goperl_frame_t *f) {
 }
 /* settle: the outermost native call ends, and a chain native code took off
  * whole is not put back any more */
-static void goperl_svmagic_writeback_at(goperl_frame_t *f, int settle) {
+static void goperl_svmagic_writeback_slot(goperl_frame_t *f, int settle) {
     goperl_shared_t *const sh = (goperl_shared_t *)f->inst;
     if (!sh || !sh->svmagic_sv) return;
     MAGIC *const shown = sh->svmagic_orig;
@@ -4797,6 +4866,16 @@ static void goperl_svmagic_writeback_at(goperl_frame_t *f, int settle) {
         goperl_svmagic_head(f, sh->svmagic_sv, head);
         *goperl_svmagic_known(f) = head;
         return;
+    }
+    /* the chain as shown, every link of the copies as made: nothing to
+     * write back (no look at the value's chain, which a call that keeps
+     * views of many values would make at every operation) */
+    if (val == shown) {
+        MAGIC *c = shown;
+        while (goperl_magic_is_interp_copy(f, c) &&
+               c->mg_moremagic == (goperl_magic_is_interp_copy(f, c + 1) ? c + 1 : *goperl_svmagic_known(f)))
+            c++;
+        if (!goperl_magic_is_interp_copy(f, c)) return;
     }
     if (goperl_svmagic_gone(f)) return;
     /* every type of the interpreter's magic shown is still on the chain (a
@@ -4824,6 +4903,79 @@ static void goperl_svmagic_writeback_at(goperl_frame_t *f, int settle) {
         sh->svmagic_orig = head;
         sh->svmagic_val = head;
     }
+}
+/* The views of other values than the slots' (native code that walks the
+ * chain of one value looks at another's on the way: Variable::Magic with
+ * threads reads its wizard's magic while it unlinks its MAGIC of a value,
+ * through the view of the value it took first) are views as the slots'
+ * is, until the outermost native call returns. */
+typedef struct goperl_svmagic_view {
+    uint64_t sv;
+    MAGIC *val;
+    MAGIC *orig;
+} goperl_svmagic_view_t;
+/* The view i of the list and the slots' trade places. */
+static void goperl_svmagic_swap(goperl_shared_t *sh, int32_t i) {
+    goperl_svmagic_view_t *const v = &sh->svmagic_views[i];
+    const goperl_svmagic_view_t t = *v;
+    v->sv = sh->svmagic_sv;
+    v->val = sh->svmagic_val;
+    v->orig = sh->svmagic_orig;
+    sh->svmagic_sv = t.sv;
+    sh->svmagic_val = t.val;
+    sh->svmagic_orig = t.orig;
+}
+/* The views of the list that are done with go. */
+static void goperl_svmagic_compact(goperl_shared_t *sh) {
+    int32_t n = 0;
+    for (int32_t i = 0; i < sh->svmagic_nviews; i++)
+        if (sh->svmagic_views[i].sv) sh->svmagic_views[n++] = sh->svmagic_views[i];
+    sh->svmagic_nviews = n;
+}
+/* A new view of sv takes the slots: a view of sv kept before is done with
+ * (written back by the flush before), and the view of another value the
+ * slots held goes to the list. */
+static void goperl_svmagic_keep(goperl_frame_t *f, uint64_t sv) {
+    goperl_shared_t *const sh = (goperl_shared_t *)f->inst;
+    for (int32_t i = 0; i < sh->svmagic_nviews; i++)
+        if (sh->svmagic_views[i].sv == sv) sh->svmagic_views[i].sv = 0;
+    goperl_svmagic_compact(sh);
+    if (!sh->svmagic_sv || sh->svmagic_sv == sv) return;
+    if (sh->svmagic_nviews == sh->svmagic_capviews) {
+        const int32_t cap = sh->svmagic_capviews ? sh->svmagic_capviews * 2 : 4;
+        goperl_svmagic_view_t *const v =
+            (goperl_svmagic_view_t *)goperl_arena_alloc((size_t)cap * sizeof *v);
+        if (!v) goperl_croakf(f, "Out of memory!");
+        if (sh->svmagic_nviews) memcpy(v, sh->svmagic_views, (size_t)sh->svmagic_nviews * sizeof *v);
+        sh->svmagic_views = v;
+        sh->svmagic_capviews = cap;
+    }
+    goperl_svmagic_view_t *const v = &sh->svmagic_views[sh->svmagic_nviews++];
+    v->sv = sh->svmagic_sv;
+    v->val = sh->svmagic_val;
+    v->orig = sh->svmagic_orig;
+}
+/* The view of sv, when one is kept, takes the slots. */
+static void goperl_svmagic_activate(goperl_frame_t *f, uint64_t sv) {
+    goperl_shared_t *const sh = (goperl_shared_t *)f->inst;
+    if (!sh || sh->svmagic_sv == sv) return;
+    for (int32_t i = 0; i < sh->svmagic_nviews; i++)
+        if (sh->svmagic_views[i].sv == sv) {
+            goperl_svmagic_swap(sh, i);
+            goperl_svmagic_compact(sh);
+            return;
+        }
+}
+static void goperl_svmagic_writeback_at(goperl_frame_t *f, int settle) {
+    goperl_shared_t *const sh = (goperl_shared_t *)f->inst;
+    if (!sh) return;
+    goperl_svmagic_writeback_slot(f, settle);
+    for (int32_t i = 0; i < sh->svmagic_nviews; i++) {
+        goperl_svmagic_swap(sh, i);
+        goperl_svmagic_writeback_slot(f, settle);
+        goperl_svmagic_swap(sh, i);
+    }
+    goperl_svmagic_compact(sh);
 }
 static void goperl_svmagic_writeback(goperl_frame_t *f) { goperl_svmagic_writeback_at(f, 0); }
 static void goperl_flush(goperl_frame_t *f) {
@@ -5076,6 +5228,7 @@ typedef I32 (*SVCOMPARE_t)(pTHX_ SV *a, SV *b);
 #endif
 static void goperl_sortsv_flags(goperl_frame_t *f, SV **array, size_t n,
                                 SVCOMPARE_t cmp, U32 flags) {
+    dTHXa(f->inst);
     const int desc = (flags & SORTf_DESC) != 0;
     if (n < 2) return;
     SV **tmp = (SV **)malloc(n * sizeof(SV *));
@@ -5089,7 +5242,7 @@ static void goperl_sortsv_flags(goperl_frame_t *f, SV **array, size_t n,
             const size_t hi = lo + 2 * w < n ? lo + 2 * w : n;
             size_t i = lo, j = mid, k = lo;
             while (i < mid && j < hi) {
-                I32 c = cmp(from[i], from[j]);
+                I32 c = cmp(aTHX_ from[i], from[j]);
                 if (desc) c = -c;
                 to[k++] = c <= 0 ? from[i++] : from[j++];
             }
@@ -6179,7 +6332,7 @@ static CV *goperl_newXS(goperl_frame_t *f, const char *name,
 }
 #define newXS(name, fn, file) goperl_newXS(_gof, (name), (fn))
 #define newXS_deffile(name, fn) goperl_newXS(_gof, (name), (fn))
-#define Perl_newXS_deffile(name, fn) goperl_newXS(_gof, (name), (fn))
+#define Perl_newXS_deffile(...) GOPERL_LONG_CALL(goperl_newXS, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 
 /* boot support */
 #define XS_APIVERSION_BOOTCHECK dNOOP
@@ -6593,6 +6746,8 @@ typedef struct goperl_opreg_ent {
     void *aux_own; /* the aux of the op in this process's layout (a signature's
                     * parameters), which lasts as long as the shadow: code
                     * keeps the op and reads its aux in a later call */
+    uint64_t aux_guest; /* the address of a multideref's items in the
+                         * interpreter's memory, when aux_own is their copy */
     OP op;        /* last: an entry of a module's own op struct extends past it */
 } goperl_opreg_ent_t;
 typedef struct goperl_opreg {
@@ -6604,6 +6759,10 @@ typedef struct goperl_opreg {
     uint32_t gen;      /* moves on at every entry of native code */
     uint64_t freed_at; /* where the interpreter counts the freed ops it has
                         * not reported yet (an address of its memory) */
+    goperl_opreg_ent_t **pending; /* multiderefs described, whose items get
+                                   * their slots after (goperl_mderefs_settle) */
+    uint32_t npending;
+    uint32_t cappending;
 } goperl_opreg_t;
 #define goperl_opreg_v (*(goperl_opreg_t **)&GOPERL_SHARED->opreg[0])
 #define GOPERL_OPENT(o) \
@@ -6635,7 +6794,12 @@ static goperl_opreg_t *goperl_opreg_get(goperl_frame_t *f) {
  * is everything else that is kept until the interpreter moves on (the
  * context mirrors, the copy of the parser). */
 static void goperl_gen_bump(void);
+/* goperl_pad_in_use is under way (its operations write the ops back, which
+ * look for the pad no further than this); a croak inside leaves it set, so
+ * every entry of native code starts without it */
+GOPERL_C __attribute__((weak, visibility("hidden"))) __thread int goperl_padinuse_finding = 0;
 static void goperl_opreg_enter(void) {
+    goperl_padinuse_finding = 0;
     if (goperl_opreg_v) goperl_opreg_v->gen++;
     goperl_gen_bump();
     /* the interpreter ran since native code last looked at the pads */
@@ -6744,6 +6908,7 @@ static void goperl_opreg_clear(void) {
         e = next;
     }
     r->active = 0;
+    r->npending = 0;
     r->gen++;
 }
 
@@ -6795,6 +6960,45 @@ static OP *goperl_op_link(goperl_frame_t *f, goperl_opreg_t *r, uint64_t tok) {
     goperl_opreg_ent_t *e = goperl_op_ent(f, r, tok);
     return e ? &e->op : 0;
 }
+
+/* ---- the pad of a sub, as perl with threads uses it (USE_ITHREADS) --------
+ * perl with threads keeps the glob of a GV op (op_padix), the class of a
+ * METHOP (op_rclass_targ) and the globs and hash keys of a multideref in
+ * the pad of the op's sub; the interpreter, built without threads, keeps
+ * them in the op, and the pad of the sub has a slot that holds the same,
+ * made when perl with threads makes it (perl-wasm's goperl_padslot_give):
+ * the op record names it (GOPERL_OPREC_SLOT, GOPERL_OPREC_PADLIST_ID), a
+ * multideref's items are a copy that names the slots of the items
+ * (goperl_mderef_slots), and what native code stores into the slot of the
+ * pad in use is the op's at the next write-back (goperl_padslot_flush). */
+#define GOPERL_OPREC_SLOT GOPERL_OPREC_AUX_N
+#define GOPERL_OPREC_PADLIST_ID GOPERL_OPREC_AUX
+/* The pad in use, as one write-back of the ops finds it once
+ * (goperl_pad_in_use). */
+typedef struct {
+    int known;
+    SV **body;
+    SSize_t fill;
+    U32 id;
+} goperl_padinuse_t;
+static void goperl_padslot_flush(goperl_frame_t *f, OP *o, goperl_padinuse_t *pin);
+static SV **goperl_pad_in_use(goperl_frame_t *f, goperl_padinuse_t *pin, U32 id, UV ix);
+static void goperl_opreg_pend(goperl_frame_t *f, goperl_opreg_t *r, goperl_opreg_ent_t *e) {
+    if (r->npending == r->cappending) {
+        const uint32_t cap = r->cappending ? r->cappending * 2 : 16;
+        goperl_opreg_ent_t **const v =
+            (goperl_opreg_ent_t **)realloc(r->pending, (size_t)cap * sizeof *v);
+        if (!v) goperl_croakf(f, "Out of memory!");
+        r->pending = v;
+        r->cappending = cap;
+    }
+    r->pending[r->npending++] = e;
+}
+static void goperl_mderefs_settle(goperl_frame_t *f, goperl_opreg_t *r, uint32_t from);
+static uint64_t goperl_aux_guest_addr(const void *p);
+static uint64_t goperl_op_for_interp(goperl_frame_t *f, const OP *o, int depth);
+static const OP *goperl_op_mirrored(goperl_frame_t *f, uint64_t tok);
+static SV *goperl_aux_item_sv(goperl_frame_t *f, const UNOP_AUX_item *item);
 
 /* The parameters of a signature, read from the interpreter's struct (g: its
  * words there: min_args, n_positional, n_named, slurpy, slurpy_padix, the
@@ -6891,8 +7095,14 @@ static void goperl_op_apply(goperl_frame_t *f, goperl_opreg_t *r,
     } else {
         o->op_sv = GOPERL_SV(w[GOPERL_OPREC_SV]);
         o->op_u.op_meth_sv = o->op_sv;
+        /* the slot of its glob or class (see GOPERL_OPREC_SLOT) */
+        o->gop_padlist = cls == GOPERL_OPCLASS_SVOP || cls == GOPERL_OPCLASS_METHOP
+                             ? (U32)w[GOPERL_OPREC_PADLIST_ID]
+                             : 0;
+        if (cls == GOPERL_OPCLASS_SVOP) o->op_padix = (UV)w[GOPERL_OPREC_SLOT];
         if (cls == GOPERL_OPCLASS_METHOP) {
             o->op_rclass_sv = GOPERL_SV(w[GOPERL_OPREC_RCLASS]);
+            o->op_rclass_targ = (UV)w[GOPERL_OPREC_SLOT];
             o->op_pv = 0;
         } else {
             o->op_pv = w[GOPERL_OPREC_PV]
@@ -6927,9 +7137,18 @@ static void goperl_op_apply(goperl_frame_t *f, goperl_opreg_t *r,
         free(e->aux_own);
         e->aux_own = goperl_multiparam_aux(f, w[GOPERL_OPREC_AUX]);
         o->op_aux = (UNOP_AUX_item *)e->aux_own;
-    } else if (w[GOPERL_OPREC_AUX]) {
-        /* the items of a multideref, which are the interpreter's memory */
-        o->op_aux = (UNOP_AUX_item *)goperl_guest_mem(f, w[GOPERL_OPREC_AUX]);
+    } else if (w[GOPERL_OPREC_AUX] && o->op_type == OP_MULTIDEREF) {
+        /* the items of a multideref, which are the interpreter's memory
+         * until they name their slots (goperl_mderef_slots); a copy that
+         * names them stays, as the items of a multideref stay as they are
+         * made */
+        if (!e->aux_own || e->aux_guest != w[GOPERL_OPREC_AUX]) {
+            free(e->aux_own);
+            e->aux_own = 0;
+            e->aux_guest = 0;
+        }
+        o->op_aux = e->aux_own ? (UNOP_AUX_item *)e->aux_own
+                               : (UNOP_AUX_item *)goperl_guest_mem(f, w[GOPERL_OPREC_AUX]);
         o->op_aux_n = (U32)w[GOPERL_OPREC_AUX_N];
     } else if (o->op_type == OP_ARGELEM) {
         /* the index of the argument, kept where the pointer would be */
@@ -6954,6 +7173,8 @@ static void goperl_op_apply(goperl_frame_t *f, goperl_opreg_t *r,
                 : 0;
         o->cop_stashpv = p ? goperl_intern(p, (size_t)w[GOPERL_OPREC_STASH_LEN]) : "";
     }
+    if ((o->op_type == OP_MULTIDEREF && o->op_aux && o->op_aux_n && !e->aux_own) || o->gop_padlist)
+        goperl_opreg_pend(f, r, e);
     o->gop_full = 1;
     e->gen = r->gen;
     goperl_op_activate(r, e);
@@ -6965,6 +7186,7 @@ static OP *goperl_op_describe(goperl_frame_t *f, uint64_t tok, int mode) {
     if (!tok) return 0;
     goperl_opreg_t *r = goperl_opreg_get(f);
     goperl_optree_flush(f);
+    const uint32_t pending_from = r->npending;
     const uint64_t cap = (mode & 0x7F) == GOPERL_OPDUMP_REACH ? 4000000u : 400000u;
     /* -> the records, GOPERL_OPREC_WORDS words each; second: their number */
     uint64_t n = 0;
@@ -6981,6 +7203,7 @@ static OP *goperl_op_describe(goperl_frame_t *f, uint64_t tok, int mode) {
     for (uint64_t i = 0; i < n; i++)
         if (!(w[i * GOPERL_OPREC_WORDS + GOPERL_OPREC_BITS] & GOPERL_OPBIT_EDGE))
             goperl_op_apply(f, r, w + i * GOPERL_OPREC_WORDS);
+    goperl_mderefs_settle(f, r, pending_from);
     goperl_opreg_ent_t *e = goperl_opreg_find(r, tok);
     return e ? &e->op : 0;
 }
@@ -7426,7 +7649,7 @@ static void goperl_save_destructor(goperl_frame_t *f,
 #define save_destructor_x(fn, p) \
     goperl_save_destructor(_gof, (fn), (p), GOPERL_DTOR_X)
 #define SAVEDESTRUCTOR_X(fn, p) \
-    goperl_save_destructor(_gof, (fn), (p), GOPERL_DTOR_X)
+    goperl_save_destructor(_gof, (void (*)(pTHX_ void *))(fn), (void *)(p), GOPERL_DTOR_X)
 /* SAVEDESTRUCTOR's function takes the argument alone (void (*)(void *)). */
 #define save_destructor(fn, p)                                           \
     goperl_save_destructor(_gof, (void (*)(pTHX_ void *))(void (*)(void))(fn), \
@@ -7518,7 +7741,7 @@ __goperl_dtor_invoke(goperl_frame_t *f, uint32_t id1) {
     if (d.used == GOPERL_DTOR_PLAIN)
         ((void (*)(void *))(void (*)(void))d.fn)(d.arg);
     else
-        d.fn(d.arg);
+        d.fn((PerlInterpreter *)f->inst, d.arg);
     /* what the destructor stored (PAD_SVl(ix) = NULL) is the interpreter's
      * before it goes on with the scope */
     goperl_flush(f);
@@ -7541,7 +7764,7 @@ __goperl_xs_invoke(goperl_frame_t *f, void *fnv, uint64_t cv) {
      * the module is C++ */
     GOPERL_XS_OPEN_WITH(f, prev_cur, return;)
     f->entry_jb = (void *)&_gof_jb;
-    fn((CV *)(uintptr_t)cv);
+    fn((PerlInterpreter *)f->inst, (CV *)(uintptr_t)cv);
 }
 
 /* Loader entry: close any activation levels an XSUB left open. xsubpp's
@@ -7593,7 +7816,36 @@ __goperl_svt_invoke(goperl_frame_t *f, void *fnv, uint64_t sv, void *mg) {
         return 0;
     }
     goperl_pp_stack_take(f);
-    fn((SV *)(uintptr_t)sv, (MAGIC *)mg);
+    fn((PerlInterpreter *)f->inst, (SV *)(uintptr_t)sv, (MAGIC *)mg);
+    goperl_flush(f);
+    goperl_pp_stack_give_back(f);
+    f->jb = prev_jb;
+    goperl_cur_frame_v = prev_frame;
+    return 1;
+}
+
+/* Loader entry: run a module's svt_dup for the copy mg of a MAGIC, in the
+ * copy of the instance (f is a frame of the copy), as perl runs it for a new
+ * thread. Returns 0 when the hook croaked, with the message in f->err. */
+GOPERL_C __attribute__((weak, visibility("default"), used)) uint32_t
+__goperl_svt_dup_invoke(goperl_frame_t *f, void *fnv, void *mg) {
+    int (*fn)(pTHX_ MAGIC *, CLONE_PARAMS *) = (int (*)(pTHX_ MAGIC *, CLONE_PARAMS *))fnv;
+    CLONE_PARAMS param;
+    memset(&param, 0, sizeof param);
+    param.new_perl = f->inst;
+    jmp_buf jb;
+    void *prev_jb = f->jb;
+    f->jb = (void *)&jb;
+    goperl_frame_t *const prev_frame = goperl_frame_enter(f);
+    if (GOPERL_SETJMP(jb)) {
+        goperl_pp_stack_give_back(f);
+        f->failed = 0;
+        f->jb = prev_jb;
+        goperl_cur_frame_v = prev_frame;
+        return 0;
+    }
+    goperl_pp_stack_take(f);
+    fn((PerlInterpreter *)f->inst, (MAGIC *)mg, &param);
     goperl_flush(f);
     goperl_pp_stack_give_back(f);
     f->jb = prev_jb;
@@ -7708,10 +7960,13 @@ __goperl_pp_invoke(goperl_frame_t *f, void *fnv) {
         goperl_xs_leave(f);
         return 0;
     }
-    f->plop = goperl_op_describe(f, f->hook_op_tok, GOPERL_OPDUMP_SUBTREE);
+    /* the op that runs: the module's own one, when it is the copy of one
+     * (goperl_op_for_interp), as PL_op is that op on perl */
+    f->plop = (OP *)goperl_op_mirrored(f, f->hook_op_tok);
+    if (!f->plop) f->plop = goperl_op_describe(f, f->hook_op_tok, GOPERL_OPDUMP_SUBTREE);
     f->plop_base = f->plop;
-    OP *next = fn();
-    uint64_t tok = next ? next->gop : 0;
+    OP *next = fn((PerlInterpreter *)f->inst);
+    uint64_t tok = goperl_op_for_interp(f, next, 0);
     goperl_hostsave_settle(f, f->hostsave_base, __builtin_frame_address(0));
     /* the loader answers the depth and the top mark the function left */
     goperl_marks_adopt(f);
@@ -7971,6 +8226,9 @@ static void goperl_arena_free_all(void) {
     GOPERL_SHARED->svmagic_sv = 0;
     GOPERL_SHARED->svmagic_val = 0;
     GOPERL_SHARED->svmagic_orig = 0;
+    GOPERL_SHARED->svmagic_views = 0;
+    GOPERL_SHARED->svmagic_nviews = 0;
+    GOPERL_SHARED->svmagic_capviews = 0;
 }
 
 /* ---- entries of hashes (see the HE/HEK typedefs near the top) ---------- */
@@ -8479,6 +8737,7 @@ static MAGIC *goperl_sv_magicext(goperl_frame_t *f, SV *sv, SV *obj, int how,
  * a chain native code took off whole stays native code's, with the change
  * in front (see goperl_svmagic_detached). */
 static void goperl_svmagic_changed(goperl_frame_t *f, uint64_t sv) {
+    goperl_svmagic_activate(f, sv);
     if (goperl_svmagic_sv_v != sv) return;
     if (goperl_svmagic_detached(f))
         goperl_svmagic_val_v = *goperl_svmagic_known(f) = goperl_api_magic_chain(f, sv);
@@ -8511,6 +8770,7 @@ static MAGIC *goperl_magic_chain_of_native(goperl_frame_t *f, MAGIC *mg) {
     return head;
 }
 static MAGIC **goperl_svmagic_lv(goperl_frame_t *f, SV *sv) {
+    goperl_svmagic_activate(f, GOPERL_TOK(sv));
     /* a chain native code took off whole is native code's until it puts
      * it back (see goperl_svmagic_detached) */
     if (goperl_svmagic_sv_v == GOPERL_TOK(sv) && goperl_svmagic_detached(f)) {
@@ -8558,6 +8818,7 @@ static MAGIC **goperl_svmagic_lv(goperl_frame_t *f, SV *sv) {
         copies[n].mg_moremagic = native; /* the head behind the copies */
         if (n) head = copies;
     }
+    goperl_svmagic_keep(f, GOPERL_TOK(sv));
     goperl_svmagic_val_v = head;
     goperl_svmagic_orig_v = head;
     goperl_svmagic_sv_v = GOPERL_TOK(sv);
@@ -8705,6 +8966,7 @@ static void goperl_magic_taken_rest(void) {
  * copy of it), as the write-back of the slot asks of an assignment to it. */
 static void goperl_svmagic_set(goperl_frame_t *f, SV *sv, MAGIC *mg) {
     goperl_flush(f);
+    goperl_svmagic_activate(f, GOPERL_TOK(sv));
     const goperl_shared_t *const sh = (const goperl_shared_t *)f->inst;
     if (sh && sh->svmagic_sv == GOPERL_TOK(sv))
         for (const MAGIC *c = sh->svmagic_orig; goperl_magic_is_interp_copy(f, c); c++) {
@@ -8737,14 +8999,14 @@ struct ufuncs {
  * with its index. A module that attaches the magic without the struct and
  * fills the MAGIC in afterwards (Tk's variable traces) puts this one in
  * it. */
-static int goperl_uvar_get(SV *sv, MAGIC *mg) {
+static int goperl_uvar_get(pTHX_ SV *sv, MAGIC *mg) {
     const struct ufuncs *uf = (const struct ufuncs *)mg->mg_ptr;
-    if (uf && uf->uf_val) uf->uf_val(uf->uf_index, sv);
+    if (uf && uf->uf_val) uf->uf_val(aTHX_ uf->uf_index, sv);
     return 0;
 }
-static int goperl_uvar_set(SV *sv, MAGIC *mg) {
+static int goperl_uvar_set(pTHX_ SV *sv, MAGIC *mg) {
     const struct ufuncs *uf = (const struct ufuncs *)mg->mg_ptr;
-    if (uf && uf->uf_set) uf->uf_set(uf->uf_index, sv);
+    if (uf && uf->uf_set) uf->uf_set(aTHX_ uf->uf_index, sv);
     return 0;
 }
 GOPERL_C __attribute__((weak, visibility("hidden"))) MGVTBL PL_vtbl_uvar = {
@@ -8770,7 +9032,7 @@ static I32 goperl_guest_uf_call(int slot, IV arg, SV *sv) {
                                        sizeof fn);
 }
 #define GOPERL_GUEST_UF(n) \
-    static I32 goperl_guest_uf_##n(IV arg, SV *sv) { return goperl_guest_uf_call(n, arg, sv); }
+    static I32 goperl_guest_uf_##n(pTHX_ IV arg, SV *sv) { return goperl_guest_uf_call(n, arg, sv); }
 GOPERL_GUEST_UF(0)
 GOPERL_GUEST_UF(1)
 GOPERL_GUEST_UF(2)
@@ -8779,7 +9041,7 @@ GOPERL_GUEST_UF(4)
 GOPERL_GUEST_UF(5)
 GOPERL_GUEST_UF(6)
 GOPERL_GUEST_UF(7)
-typedef I32 (*goperl_uf_fn_t)(IV, SV *);
+typedef I32 (*goperl_uf_fn_t)(pTHX_ IV, SV *);
 static const goperl_uf_fn_t goperl_guest_uf_fns[GOPERL_GUEST_UF_SLOTS] = {
     goperl_guest_uf_0, goperl_guest_uf_1, goperl_guest_uf_2, goperl_guest_uf_3,
     goperl_guest_uf_4, goperl_guest_uf_5, goperl_guest_uf_6, goperl_guest_uf_7};
@@ -8815,8 +9077,8 @@ static char *goperl_uvar_data_copy(goperl_frame_t *f, uint64_t g) {
     const goperl_gword_t *w = (const goperl_gword_t *)goperl_guest_mem(f, g);
     goperl_uvar_data_t *d = (goperl_uvar_data_t *)goperl_arena_alloc(sizeof *d);
     if (!w || !d) goperl_croakf(f, "Out of memory!");
-    d->uf.uf_val = (I32(*)(IV, SV *))goperl_guest_uf_host(f, w[0]);
-    d->uf.uf_set = (I32(*)(IV, SV *))goperl_guest_uf_host(f, w[1]);
+    d->uf.uf_val = goperl_guest_uf_host(f, w[0]);
+    d->uf.uf_set = goperl_guest_uf_host(f, w[1]);
     d->uf.uf_index = (IV)(int64_t)w[2];
     d->g = g;
     return (char *)&d->uf;
@@ -9080,7 +9342,7 @@ static const struct mro_alg *goperl_mro_get_from_name(goperl_frame_t *f, SV *nam
     return goperl_mroalg_view(f, goperl_do_op3(f, GOPERL_OP_INTERNAL, GOPERL_TOK(name), 0,
                                                GOPERL_INT_MRO_BY_NAME, 0, 0));
 }
-#define Perl_mro_get_from_name(name) goperl_mro_get_from_name(_gof, (SV *)(name))
+#define Perl_mro_get_from_name(...) GOPERL_LONG_CALL(goperl_mro_get_from_name, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 #define mro_get_from_name(name) goperl_mro_get_from_name(_gof, (SV *)(name))
 typedef struct goperl_mrometa {
     struct mro_meta meta; /* what native code sees */
@@ -9228,22 +9490,71 @@ static inline __attribute__((unused)) PerlInterpreter *goperl_interp_cur(void) {
 #define PERL_GET_CONTEXT goperl_interp_cur()
 #define PL_curinterp goperl_interp_cur()
 
-/* MY_CXT: module state, as perl without MULTIPLICITY keeps it: one static
- * struct, and no context argument (pMY_CXT is void). */
-#define START_MY_CXT static my_cxt_t my_cxt;
+/* MY_CXT: module state, one struct per instance, as perl with MULTIPLICITY
+ * keeps one per interpreter. The instance's block holds each module's
+ * struct by the address of the module's START_MY_CXT key; a copy of the
+ * instance gets a copy of each (__goperl_shared_clone), as MY_CXT_CLONE
+ * gives a new thread of perl one. */
+typedef struct goperl_cxt {
+    const void *key;
+    void *p;
+    size_t size;
+} goperl_cxt_t;
+typedef struct goperl_cxts {
+    int32_t n;
+    int32_t cap;
+    goperl_cxt_t *v;
+} goperl_cxts_t;
+/* The current instance's struct of size bytes for key, made zeroed the
+ * first time the instance asks for it. */
+static __attribute__((unused)) void *goperl_my_cxt(const void *key, size_t size) {
+    goperl_shared_t *const sh = GOPERL_SHARED;
+    goperl_cxts_t *t = (goperl_cxts_t *)sh->cxts;
+    if (t)
+        for (int32_t i = 0; i < t->n; i++)
+            if (t->v[i].key == key) return t->v[i].p;
+    if (!t) {
+        t = (goperl_cxts_t *)calloc(1, sizeof *t);
+        if (!t) goperl_croakf(goperl_cur_frame_v, "Out of memory!");
+        sh->cxts = t;
+    }
+    if (t->n == t->cap) {
+        const int32_t cap = t->cap ? t->cap * 2 : 8;
+        goperl_cxt_t *const v = (goperl_cxt_t *)realloc(t->v, (size_t)cap * sizeof *v);
+        if (!v) goperl_croakf(goperl_cur_frame_v, "Out of memory!");
+        t->v = v;
+        t->cap = cap;
+    }
+    void *const p = calloc(1, size);
+    if (!p) goperl_croakf(goperl_cur_frame_v, "Out of memory!");
+    t->v[t->n].key = key;
+    t->v[t->n].p = p;
+    t->v[t->n].size = size;
+    t->n++;
+    return p;
+}
+#define START_MY_CXT static char goperl_my_cxt_key __attribute__((unused));
+/* named as perl without MULTIPLICITY names it too: code that does not use
+ * MY_CXT reads my_cxt itself */
+#define my_cxt (*(my_cxt_t *)goperl_my_cxt(&goperl_my_cxt_key, sizeof(my_cxt_t)))
+/* MY_CXT finds the instance's struct by itself, also where no dMY_CXT
+ * declared my_cxtp (code written for perl without MULTIPLICITY); my_cxtp,
+ * which MULTIPLICITY's macros declare and pass, points at the same struct. */
 #define MY_CXT my_cxt
-#define dMY_CXT dNOOP
+#define dMY_CXT my_cxt_t *my_cxtp __attribute__((unused)) = &MY_CXT
 #define dMY_CXT_SV dNOOP
-#define dMY_CXT_INTERP(interp) dNOOP
-#define MY_CXT_INIT memset(&my_cxt, 0, sizeof my_cxt)
+#define dMY_CXT_INTERP(interp) dMY_CXT
+#define MY_CXT_INIT \
+    my_cxt_t *my_cxtp __attribute__((unused)) = (my_cxt_t *)memset(&MY_CXT, 0, sizeof(my_cxt_t))
 #define MY_CXT_INIT_INTERP(interp) MY_CXT_INIT
-#define MY_CXT_CLONE MY_CXT_INIT
-#define pMY_CXT void
-#define pMY_CXT_
-#define _pMY_CXT
-#define aMY_CXT
-#define aMY_CXT_
-#define _aMY_CXT
+/* the copy of the instance has its copy already */
+#define MY_CXT_CLONE dMY_CXT
+#define pMY_CXT my_cxt_t *my_cxtp __attribute__((unused))
+#define pMY_CXT_ pMY_CXT,
+#define _pMY_CXT , pMY_CXT
+#define aMY_CXT my_cxtp
+#define aMY_CXT_ aMY_CXT,
+#define _aMY_CXT , aMY_CXT
 /* MY_CXT_KEY is the module's, as in perl's perl.h, which does not define
  * it: a module tells by it whether it keeps state in MY_CXT (Time::HiRes
  * defines it only where it does, and runs MY_CXT_INIT `#ifdef MY_CXT_KEY`). */
@@ -9357,10 +9668,9 @@ static void *goperl_hv_common(goperl_frame_t *f, HV *hv, SV *keysv,
     goperl_hv_common(_gof, (HV *)(hv), (SV *)(keysv), (key),              \
                      (STRLEN)(klen), (int)(kflags), (int)(action),        \
                      (SV *)(val), (U32)(hash))
-/* the long names code calls them by (JavaBin: Perl_hv_common(aTHX_ ...));
- * aTHX_ is nothing here */
-#define Perl_hv_common(...) hv_common(__VA_ARGS__)
-#define Perl_hv_common_key_len(...) hv_common_key_len(__VA_ARGS__)
+/* the long names code calls them by (JavaBin: Perl_hv_common(aTHX_ ...)) */
+#define Perl_hv_common(...) GOPERL_LONG_CALL(hv_common, GOPERL_THX_DROP(__VA_ARGS__))
+#define Perl_hv_common_key_len(...) GOPERL_LONG_CALL(hv_common_key_len, GOPERL_THX_DROP(__VA_ARGS__))
 
 /* xsubpp emits this for ATTRS: sections. It is `use attributes PACKAGE,
  * \\&code, ATTRS` (op.c): attributes->import(PACKAGE, \\&code, ATTRS). */
@@ -9548,7 +9858,6 @@ static AV *goperl_get_av(goperl_frame_t *f, const char *name, I32 flags) {
 #define perl_get_cv(name, flags) get_cv((name), (flags))
 
 
-#define PL_ptr_table ((void *)0)
 /* The types of perl's pointer tables (sv.h), which a module that keeps a
  * table of its own uses with functions of its own (Test::LeakTrace's
  * ptr_table.h, from sv.c): data of native code's, laid out as perl's. */
@@ -9568,6 +9877,88 @@ struct ptr_tbl {
     struct ptr_tbl_ent *tbl_arena_end;
 };
 typedef struct ptr_tbl PTR_TBL_t;
+/* PL_ptr_table, which perl_clone fills for svt_dup: none here (a copy's
+ * memory is the original's), an lvalue for code that makes one. */
+GOPERL_C __attribute__((weak, visibility("hidden"))) PTR_TBL_t *goperl_ptr_table_v = 0;
+#define PL_ptr_table goperl_ptr_table_v
+/* perl's pointer tables (sv.c): a map from one address to another, in
+ * memory of native code's. Functions, not macros: a module tells perl's
+ * tables by the macro (Storable's `#ifdef ptr_table_new`) or defines its own
+ * (Test::LeakTrace). */
+#define GOPERL_PTR_TABLE_HASH(p) \
+    ((PTR2UV(p) >> 3) ^ (PTR2UV(p) >> (3 + 7)) ^ (PTR2UV(p) >> (3 + 17)))
+static __attribute__((unused)) PTR_TBL_t *ptr_table_new(void) {
+    PTR_TBL_t *const t = (PTR_TBL_t *)calloc(1, sizeof *t);
+    if (t) {
+        t->tbl_max = 511;
+        t->tbl_ary = (PTR_TBL_ENT_t **)calloc(t->tbl_max + 1, sizeof *t->tbl_ary);
+    }
+    if (!t || !t->tbl_ary) {
+        free(t);
+        goperl_croakf(goperl_cur_frame_v, "Out of memory!");
+    }
+    return t;
+}
+static PTR_TBL_ENT_t *goperl_ptr_table_find(const PTR_TBL_t *t, const void *k) {
+    for (PTR_TBL_ENT_t *e = t->tbl_ary[GOPERL_PTR_TABLE_HASH(k) & t->tbl_max]; e; e = e->next)
+        if (e->oldval == k) return e;
+    return 0;
+}
+static __attribute__((unused)) void ptr_table_split(PTR_TBL_t *t) {
+    if (!t) return;
+    const UV old = t->tbl_max + 1, max = old * 2 - 1;
+    PTR_TBL_ENT_t **const ary = (PTR_TBL_ENT_t **)calloc(max + 1, sizeof *ary);
+    if (!ary) goperl_croakf(goperl_cur_frame_v, "Out of memory!");
+    for (UV i = 0; i < old; i++)
+        for (PTR_TBL_ENT_t *e = t->tbl_ary[i], *next; e; e = next) {
+            next = e->next;
+            PTR_TBL_ENT_t **const head = &ary[GOPERL_PTR_TABLE_HASH(e->oldval) & max];
+            e->next = *head;
+            *head = e;
+        }
+    free(t->tbl_ary);
+    t->tbl_ary = ary;
+    t->tbl_max = max;
+}
+static __attribute__((unused)) void ptr_table_store(PTR_TBL_t *t, const void *k, void *v) {
+    /* no table: PL_ptr_table, whose map is the same address (ptr_table_fetch) */
+    if (!t) return;
+    PTR_TBL_ENT_t *e = goperl_ptr_table_find(t, k);
+    if (e) {
+        e->newval = v;
+        return;
+    }
+    e = (PTR_TBL_ENT_t *)malloc(sizeof *e);
+    if (!e) goperl_croakf(goperl_cur_frame_v, "Out of memory!");
+    PTR_TBL_ENT_t **const head = &t->tbl_ary[GOPERL_PTR_TABLE_HASH(k) & t->tbl_max];
+    e->oldval = k;
+    e->newval = v;
+    e->next = *head;
+    *head = e;
+    if (++t->tbl_items > t->tbl_max) ptr_table_split(t);
+}
+static __attribute__((unused)) void ptr_table_free(PTR_TBL_t *t) {
+    if (!t) return;
+    for (UV i = 0; i <= t->tbl_max; i++)
+        for (PTR_TBL_ENT_t *e = t->tbl_ary[i], *next; e; e = next) {
+            next = e->next;
+            free(e);
+        }
+    free(t->tbl_ary);
+    free(t);
+}
+#define PL_psig_ptr \
+    ((SV **)(goperl_croakf(goperl_cur_frame_v, \
+                           "PL_psig_ptr: go-perl gives native code no signal handlers of the interpreter's"), \
+             (void *)0))
+/* What a table maps an address to (0 for none), and with no table, the
+ * map from what an svt_dup is handed to its copy: the same address here
+ * (CLONE_PARAMS, PL_ptr_table). */
+static inline __attribute__((unused)) void *ptr_table_fetch(PTR_TBL_t *tbl, const void *sv) {
+    if (!tbl) return (void *)sv;
+    const PTR_TBL_ENT_t *const e = goperl_ptr_table_find(tbl, sv);
+    return e ? e->newval : 0;
+}
 #define PL_sub_generation \
     ((U32)goperl_op0(GOPERL_OP_PLVAR_GET, GOPERL_PL_SUB_GENERATION, 0))
 #define SVt_PVBM SVt_PVMG /* pre-5.10 name */
@@ -9610,7 +10001,7 @@ static void goperl_croak_errsv(goperl_frame_t *f) {
                                                     0, 0)));
 }
 #define croak_sv(sv) goperl_croak_sv(_gof, (SV *)(sv))
-#define warn_sv(sv) Perl_warn(aTHX_ "%" SVf, SVfARG((SV *)(sv)))
+#define warn_sv(sv) Perl_warn(goperl_interp_cur(), "%" SVf, SVfARG((SV *)(sv)))
 static void goperl_gv_efullname(goperl_frame_t *f, SV *sv, GV *gv) {
     uint64_t stash = goperl_do_op(f, GOPERL_OP_GV_PTR, GOPERL_TOK(gv), 0, 0, 0);
     const char *pkg = stash ? goperl_intern_op(f, GOPERL_OP_HV_NAME, stash, 0, 0) : 0;
@@ -10366,8 +10757,8 @@ static inline __attribute__((unused)) U8 goperl_gimme_v(goperl_frame_t *f) {
 #define ckWARN_d(w) ((int)goperl_op0(GOPERL_OP_CKWARN, (uint64_t)(w), 1))
 /* the functions under ckWARN and ckWARN_d (warnings.h), which take packed
  * categories as they do */
-#define Perl_ckwarn(w) ckWARN(w)
-#define Perl_ckwarn_d(w) ckWARN_d(w)
+#define Perl_ckwarn(...) GOPERL_LONG_CALL(ckWARN, GOPERL_THX_DROP(__VA_ARGS__))
+#define Perl_ckwarn_d(...) GOPERL_LONG_CALL(ckWARN_d, GOPERL_THX_DROP(__VA_ARGS__))
 #define ckWARN2(a, b) ckWARN(packWARN2(a, b))
 #define ckWARN3(a, b, c) ckWARN(packWARN3(a, b, c))
 #define ckWARN4(a, b, c, d) ckWARN(packWARN4(a, b, c, d))
@@ -11311,7 +11702,9 @@ static void goperl_safefree(void *p) {
     goperl_frame_t *f = goperl_cur_frame_v;
     /* a MAGIC native code unlinked by relinking the chain SvMAGIC showed
      * (prev->mg_moremagic = next) is taken off before it is freed */
-    if (f && p && ((const goperl_shared_t *)f->inst)->svmagic_sv) goperl_svmagic_writeback(f);
+    if (f && p &&
+        (((const goperl_shared_t *)f->inst)->svmagic_sv || ((const goperl_shared_t *)f->inst)->svmagic_nviews))
+        goperl_svmagic_writeback(f);
     /* the interpreter's magic native code took off, or its data */
     if (f && p && goperl_magic_taken_free(f, p)) return;
     /* a copy SvMAGIC showed of the interpreter's magic that is still on
@@ -11984,12 +12377,24 @@ static int goperl_is_utf8_string(const U8 *s, STRLEN len) {
 }
 #define is_utf8_string(s, len) goperl_is_utf8_string((const U8 *)(s), (len))
 
-/* Thread-clone stubs: go-perl builds without ithreads, so CLONE hooks are
- * never invoked; these only need to compile (CLONE_PARAMS is defined above
- * the MGVTBL). */
-#define CLONEf_KEEP_PTR_TABLE 0
+/* The copy of a value in a copy of the instance (CLONE_PARAMS): the value
+ * at the same address, whose reference count, copied with it, already
+ * counts the reference the module's copy of its state holds. */
 #define sv_dup(sv, param) ((void)(param), (SV *)(sv))
-#define sv_dup_inc(sv, param) ((void)(param), SvREFCNT_inc((SV *)(sv)))
+#define sv_dup_inc(sv, param) ((void)(param), (SV *)(sv))
+/* The parameters of a copy, which code that copies its own state for a new
+ * thread makes and gives back (CLONE subs of xsh's modules). */
+static __attribute__((unused)) CLONE_PARAMS *Perl_clone_params_new(PerlInterpreter *from,
+                                                                   PerlInterpreter *to) {
+    CLONE_PARAMS *const p = (CLONE_PARAMS *)calloc(1, sizeof *p);
+    if (!p) goperl_croakf(goperl_cur_frame_v, "Out of memory!");
+    p->proto_perl = from;
+    p->new_perl = to;
+    return p;
+}
+static __attribute__((unused)) void Perl_clone_params_del(CLONE_PARAMS *p) { free(p); }
+#define clone_params_new(from, to) Perl_clone_params_new((from), (to))
+#define clone_params_del(p) Perl_clone_params_del(p)
 
 /* ==== the parse surface (keyword plugins, lexer, optree building) ========
  *
@@ -12445,6 +12850,11 @@ struct goperl_op_base {
     UV op_padix;
     SV *op_sv; /* an SVOP's */
     SV *op_rclass_sv; /* a METHOP's */
+    UV op_rclass_targ;
+    /* the slot of the op in the pad in use when it was described: the
+     * body of that pad and what the slot held (goperl_padslot_flush) */
+    SV **slot_body;
+    SV *slot_seen;
 };
 
 /* guest field selectors for OP_SET */
@@ -12513,10 +12923,12 @@ static void goperl_op_base_capture(OP *o) {
     b->op_padix = o->op_padix;
     b->op_sv = o->op_sv;
     b->op_rclass_sv = o->op_rclass_sv;
+    b->op_rclass_targ = o->op_rclass_targ;
 }
 
 static void goperl_perop_pp_register(goperl_frame_t *f, OP *o);
 static uint32_t goperl_xop_number(Perl_ppaddr_t pp);
+static SV *goperl_pad_sv_fetch(goperl_frame_t *f, PADOFFSET ix);
 
 static void goperl_op_setfield(goperl_frame_t *f, OP *o, int sel,
                                uint64_t val) {
@@ -12532,9 +12944,10 @@ static uint64_t goperl_op_link_tok(goperl_frame_t *f, OP *kid) {
     return kid->gop;
 }
 
-static void goperl_op_flush_one(goperl_frame_t *f, OP *o) {
+static void goperl_op_flush_in(goperl_frame_t *f, OP *o, goperl_padinuse_t *pin) {
     struct goperl_op_base *b = GOPERL_OPENT(o)->base;
     if (!o->gop || !b) return;
+    goperl_padslot_flush(f, o, pin);
     /* in a module's own op struct only the links it has are links */
     const int links = GOPERL_OPENT(o)->persist ? goperl_raw_links(o) : 2;
     /* the shadows written back before an operation are every op native
@@ -12549,6 +12962,7 @@ static void goperl_op_flush_one(goperl_frame_t *f, OP *o) {
         b->op_pmstashstart == goperl_op_union_word(o, 1) &&
         b->op_code_list == o->op_code_list && b->op_padix == o->op_padix &&
         b->op_sv == o->op_sv && b->op_rclass_sv == o->op_rclass_sv &&
+        b->op_rclass_targ == o->op_rclass_targ &&
         (!o->gop_iscop ||
          (b->cop_line == o->cop_line && b->cop_warnings == o->cop_warnings &&
           b->cop_hints == o->cop_hints && b->cop_features == o->cop_features.bits[0])))
@@ -12589,13 +13003,23 @@ static void goperl_op_flush_one(goperl_frame_t *f, OP *o) {
         goperl_op_setfield(f, o, GOPERL_OPF_PMSTASHSTART, goperl_op_union_word(o, 1));
     if (b->op_code_list != o->op_code_list)
         goperl_op_setfield(f, o, GOPERL_OPF_PMCODELIST, goperl_op_link_tok(f, o->op_code_list));
-    if (b->op_padix != o->op_padix) goperl_op_setfield(f, o, GOPERL_OPF_PADIX, o->op_padix);
+    /* a PADOP's own index; the index of another op is its slot of its sub's
+     * pad (gop_padlist), which is not the interpreter's */
+    if (b->op_padix != o->op_padix && o->gop_class == GOPERL_OPCLASS_PADOP + 1)
+        goperl_op_setfield(f, o, GOPERL_OPF_PADIX, o->op_padix);
     /* the SV an SVOP holds (the class the interpreter gave the op, plus one) */
     if (b->op_sv != o->op_sv && o->gop_class == GOPERL_OPCLASS_SVOP + 1)
         goperl_op_setfield(f, o, GOPERL_OPF_SV, GOPERL_TOK(o->op_sv));
     /* the class SV a METHOP holds */
     if (b->op_rclass_sv != o->op_rclass_sv && o->gop_class == GOPERL_OPCLASS_METHOP + 1)
         goperl_op_setfield(f, o, GOPERL_OPF_RCLASS, GOPERL_TOK(o->op_rclass_sv));
+    /* the class a METHOP is given as perl with threads keeps it, in the pad
+     * being compiled at op_rclass_targ: the interpreter, which has no
+     * threads, keeps it in the op, which holds a reference of its own */
+    if (b->op_rclass_targ != o->op_rclass_targ && o->op_rclass_targ &&
+        o->gop_class == GOPERL_OPCLASS_METHOP + 1)
+        goperl_op_setfield(f, o, GOPERL_OPF_RCLASS,
+                           GOPERL_TOK(SvREFCNT_inc(goperl_pad_sv_fetch(f, o->op_rclass_targ))));
     if (o->gop_iscop) {
         /* COP_SET: 0 the line, 1 the warnings, 2 the hints */
         if (b->cop_line != o->cop_line)
@@ -12619,11 +13043,20 @@ static void goperl_op_flush_one(goperl_frame_t *f, OP *o) {
     goperl_op_base_capture(o);
 }
 
+/* The shadows of ops the interpreter freed since are no ops any more
+ * (goperl_opreg_sync), and are not written back. */
+static void goperl_op_flush_one(goperl_frame_t *f, OP *o) {
+    if (goperl_opreg_v) goperl_opreg_sync(f, goperl_opreg_v);
+    goperl_padinuse_t pin = {0, 0, 0, 0};
+    goperl_op_flush_in(f, o, &pin);
+}
 static void goperl_optree_flush(goperl_frame_t *f) {
     goperl_opreg_t *r = goperl_opreg_v;
     if (!r) return;
+    goperl_opreg_sync(f, r);
+    goperl_padinuse_t pin = {0, 0, 0, 0};
     for (goperl_opreg_ent_t *e = r->active; e; e = e->active_next)
-        goperl_op_flush_one(f, &e->op);
+        goperl_op_flush_in(f, &e->op, &pin);
 }
 
 /* ---- per-op pp hooks ----------------------------------------------------
@@ -12990,8 +13423,8 @@ static GOPERL_OP_BUILDER OP *goperl_block_end(goperl_frame_t *f, I32 floor, OP *
 }
 #define block_start(full) goperl_block_start(_gof, (full))
 #define block_end(floor, seq) goperl_block_end(_gof, (floor), (OP *)(seq))
-#define Perl_block_start(...) goperl_block_start(_gof, __VA_ARGS__)
-#define Perl_block_end(...) goperl_block_end(_gof, __VA_ARGS__)
+#define Perl_block_start(...) GOPERL_LONG_CALL(goperl_block_start, _gof, GOPERL_THX_DROP(__VA_ARGS__))
+#define Perl_block_end(...) GOPERL_LONG_CALL(goperl_block_end, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 
 enum {
     GOPERL_PAD_ALLOC = 0,
@@ -13022,7 +13455,7 @@ static PADOFFSET goperl_pad_findmy_pvn(goperl_frame_t *f, const char *name,
                                    name, (uint64_t)len);
 }
 #define pad_alloc(optype, tmptype) goperl_pad_alloc(_gof, (optype), (tmptype))
-#define Perl_pad_alloc(...) goperl_pad_alloc(_gof, __VA_ARGS__)
+#define Perl_pad_alloc(...) GOPERL_LONG_CALL(goperl_pad_alloc, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 #define pad_add_name_pvn(name, len, flags, typestash, ourstash) \
     goperl_pad_add_name_pvn(_gof, (name), (len), (flags), (typestash), (ourstash))
 #define pad_findmy_pvn(name, len, flags) \
@@ -13032,7 +13465,7 @@ static PADOFFSET goperl_pad_findmy_pvn(goperl_frame_t *f, const char *name,
 static U32 goperl_intro_my(goperl_frame_t *f) {
     return (U32)goperl_do_op(f, GOPERL_OP_PAD, GOPERL_PAD_INTRO_MY, 0, 0, 0);
 }
-#define Perl_intro_my() goperl_intro_my(_gof)
+#define Perl_intro_my(...) GOPERL_LONG_CALL(intro_my, GOPERL_THX_DROP(__VA_ARGS__))
 #define padadd_NO_DUP_CHECK 0x04
 #define padadd_STATE 0x02
 
@@ -13135,6 +13568,7 @@ static void goperl_wrap_infix_plugin(goperl_frame_t *f,
 GOPERL_C __attribute__((weak, visibility("default"), used)) int32_t
 __goperl_keyword_invoke(goperl_frame_t *f, const char *word, uint32_t wordlen,
                         uint32_t kind, uint32_t *ret_out, uint64_t *op_out) {
+    dTHXa(f->inst);
     jmp_buf jb;
     void *prev_jb = f->jb;
     f->jb = (void *)&jb;
@@ -13164,7 +13598,7 @@ __goperl_keyword_invoke(goperl_frame_t *f, const char *word, uint32_t wordlen,
         memcpy(wbuf, word, wordlen);
         wbuf[wordlen] = 0;
         OP *op = 0;
-        int ret = goperl_kw_head_v(wbuf, wordlen, &op);
+        int ret = goperl_kw_head_v(aTHX_ wbuf, wordlen, &op);
         if (ret != KEYWORD_PLUGIN_DECLINE) {
             goperl_optree_flush(f);
             goperl_parser_push(f);
@@ -13180,7 +13614,7 @@ __goperl_keyword_invoke(goperl_frame_t *f, const char *word, uint32_t wordlen,
         if (wordlen >= sizeof(wbuf)) goperl_croakf(f, "operator too long");
         memcpy(wbuf, word, wordlen);
         wbuf[wordlen] = 0;
-        const STRLEN n = goperl_infix_head_v(wbuf, wordlen, &inf);
+        const STRLEN n = goperl_infix_head_v(aTHX_ wbuf, wordlen, &inf);
         if (n != 0) {
             if (!inf || !inf->build_op)
                 goperl_croakf(f, "an infix plugin claimed '%s' without a build_op", wbuf);
@@ -13389,7 +13823,7 @@ static void goperl_wrap_newop_hook(goperl_frame_t *f, Optype opcode,
 }
 #define wrap_op_checker(opcode, hook, previous_p) \
     goperl_wrap_newop_hook(_gof, (opcode), (hook), (previous_p))
-#define Perl_wrap_op_checker(...) goperl_wrap_newop_hook(_gof, __VA_ARGS__)
+#define Perl_wrap_op_checker(...) GOPERL_LONG_CALL(goperl_wrap_newop_hook, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 
 static void goperl_call_atexit(goperl_frame_t *f, ATEXIT_t fn, void *arg)
     __attribute__((unused));
@@ -13411,7 +13845,7 @@ static void goperl_call_atexit(goperl_frame_t *f, ATEXIT_t fn, void *arg) {
                  0, 0);
 }
 #define call_atexit(fn, arg) goperl_call_atexit(_gof, (fn), (arg))
-#define Perl_call_atexit(...) goperl_call_atexit(_gof, __VA_ARGS__)
+#define Perl_call_atexit(...) GOPERL_LONG_CALL(goperl_call_atexit, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 #define perl_atexit(fn, arg) call_atexit((fn), (arg))
 
 static int32_t goperl_host_invoke_fn(goperl_frame_t *f, const goperl_gword_t *req,
@@ -13475,7 +13909,12 @@ static uint64_t goperl_op_for_interp(goperl_frame_t *f, const OP *o, int depth) 
     const uint64_t tok = goperl_xs_opx(f, GOPERL_OP_INTERNAL, e ? e->tok : 0, sizeof w,
                                        (uint64_t)GOPERL_INT_OP_MIRROR, (const char *)w, sizeof w, 0);
     if (!tok) return 0;
-    if (pp_kind == 2) goperl_api_perop_pp_set(f, tok, (void *)o->op_ppaddr);
+    if (pp_kind == 2) {
+        /* the module's pp function, by a per-op hook (goperl_perop_pp_register) */
+        goperl_api_perop_pp_set(f, tok, (void *)o->op_ppaddr);
+        goperl_xs_opx(f, GOPERL_OP_OP_SET, tok, goperl_xop_number(o->op_ppaddr),
+                      (uint64_t)GOPERL_OPF_PPADDR_HOOK, 0, 0, 0);
+    }
     if (!e) {
         if (m->n == m->cap) {
             const int32_t cap = m->cap ? m->cap * 2 : 8;
@@ -13491,6 +13930,14 @@ static uint64_t goperl_op_for_interp(goperl_frame_t *f, const OP *o, int depth) 
         e->tok = tok;
     }
     return tok;
+}
+/* The op of native code's own that the interpreter's op tok is the copy
+ * of, or 0. */
+static const OP *goperl_op_mirrored(goperl_frame_t *f, uint64_t tok) {
+    const goperl_opmirrors_t *const m = &goperl_opmirrors_g;
+    for (int32_t i = 0; tok && i < m->n; i++)
+        if (m->v[i].tok == tok && m->v[i].inst == f->inst) return m->v[i].own;
+    return 0;
 }
 /* The interpreter's PL_op, where it is in its memory (the same place in
  * every instance: its binary's variable). */
@@ -13532,6 +13979,7 @@ static void goperl_plop_refresh(goperl_frame_t *f) {
 GOPERL_C __attribute__((weak, visibility("default"), used)) int32_t
 __goperl_host_invoke(goperl_frame_t *f, const goperl_gword_t *req, uint32_t reqlen,
                      goperl_gword_t *resp, uint32_t respcap) {
+    dTHXa(f->inst);
     jmp_buf jb;
     int32_t rlen = 0;
     f->jb = (void *)&jb;
@@ -13554,7 +14002,7 @@ __goperl_host_invoke(goperl_frame_t *f, const goperl_gword_t *req, uint32_t reql
         if (reqlen < 24 || req[1] >= OP_max || !h)
             goperl_croakf(f, "host call: no op checker for the request");
         OP *o = goperl_op_describe(f, req[2], GOPERL_OPDUMP_SUBTREE);
-        OP *r = h->newop[req[1]](o);
+        OP *r = h->newop[req[1]](aTHX_ o);
         if (r && !r->gop)
             goperl_croakf(f, "an op checker returned an op that is not the "
                              "interpreter's");
@@ -13567,7 +14015,7 @@ __goperl_host_invoke(goperl_frame_t *f, const goperl_gword_t *req, uint32_t reql
         if (reqlen < 24 || req[1] > 1 || !h)
             goperl_croakf(f, "host call: no peephole hook for the request");
         OP *o = req[2] ? goperl_op_shadow_reach(f, req[2]) : 0;
-        h->peep[req[1]](o);
+        h->peep[req[1]](aTHX_ o);
         goperl_optree_flush(f);
         break;
     }
@@ -13584,7 +14032,7 @@ __goperl_host_invoke(goperl_frame_t *f, const goperl_gword_t *req, uint32_t reql
             if (__atomic_sub_fetch(a.holders, 1, __ATOMIC_ACQ_REL) > 0) break;
             free(a.holders);
         }
-        if (a.fn) a.fn(a.arg);
+        if (a.fn) a.fn(aTHX_ a.arg);
         break;
     }
     case GOPERL_HOST_NATIVE_OP: {
@@ -13625,7 +14073,7 @@ __goperl_host_invoke(goperl_frame_t *f, const goperl_gword_t *req, uint32_t reql
         if (reqlen < 40 || !c || req[1] == 0 || (int64_t)req[1] > c->n)
             goperl_croakf(f, "host call: no call checker for the request");
         OP *o = goperl_op_describe(f, req[2], GOPERL_OPDUMP_SUBTREE);
-        OP *r = c->fns[req[1] - 1](o, (GV *)GOPERL_SV(req[3]), GOPERL_SV(req[4]));
+        OP *r = c->fns[req[1] - 1](aTHX_ o, (GV *)GOPERL_SV(req[3]), GOPERL_SV(req[4]));
         if (r && !r->gop)
             goperl_croakf(f, "a call checker returned an op that is not the "
                              "interpreter's");
@@ -13647,16 +14095,16 @@ __goperl_host_invoke(goperl_frame_t *f, const goperl_gword_t *req, uint32_t reql
             if (!v) continue;
             switch (req[1]) {
             case GOPERL_MGHOOK_GET:
-                if (v->svt_get) result = (uint32_t)v->svt_get(sv, mg);
+                if (v->svt_get) result = (uint32_t)v->svt_get(aTHX_ sv, mg);
                 break;
             case GOPERL_MGHOOK_SET:
-                if (v->svt_set) result = (uint32_t)v->svt_set(sv, mg);
+                if (v->svt_set) result = (uint32_t)v->svt_set(aTHX_ sv, mg);
                 break;
             case GOPERL_MGHOOK_LEN:
-                if (v->svt_len) result = v->svt_len(sv, mg);
+                if (v->svt_len) result = v->svt_len(aTHX_ sv, mg);
                 break;
             case GOPERL_MGHOOK_CLEAR:
-                if (v->svt_clear) result = (uint32_t)v->svt_clear(sv, mg);
+                if (v->svt_clear) result = (uint32_t)v->svt_clear(aTHX_ sv, mg);
                 break;
             case GOPERL_MGHOOK_COPY:
                 if (v->svt_copy && (mg->mg_flags & MGf_COPY)) {
@@ -13666,7 +14114,7 @@ __goperl_host_invoke(goperl_frame_t *f, const goperl_gword_t *req, uint32_t reql
                         namlen == HEf_SVKEY
                             ? (const char *)GOPERL_SV(req[4])
                             : (req[4] ? (const char *)goperl_guest_mem(f, req[4]) : 0);
-                    result = (uint32_t)v->svt_copy(sv, mg, GOPERL_SV(req[3]), name, namlen);
+                    result = (uint32_t)v->svt_copy(aTHX_ sv, mg, GOPERL_SV(req[3]), name, namlen);
                 }
                 break;
             default:
@@ -13688,14 +14136,14 @@ __goperl_host_invoke(goperl_frame_t *f, const goperl_gword_t *req, uint32_t reql
         if (req[1] == 0) {
             if (!def->parse) goperl_croakf(f, "host call: the infix operator has no parse");
             goperl_parser_pull(f);
-            def->parse(&opdata, def);
+            def->parse(aTHX_ &opdata, def);
             goperl_optree_flush(f);
             goperl_parser_push(f);
         } else {
             if (reqlen < 48) goperl_croakf(f, "host call: short infix request");
             OP *lhs = req[4] ? goperl_op_describe(f, req[4], GOPERL_OPDUMP_SUBTREE) : 0;
             OP *rhs = req[5] ? goperl_op_describe(f, req[5], GOPERL_OPDUMP_SUBTREE) : 0;
-            o = def->build_op(&opdata, lhs, rhs, def);
+            o = def->build_op(aTHX_ &opdata, lhs, rhs, def);
             if (o && !o->gop)
                 goperl_croakf(f, "an infix operator built an op that is not the "
                                  "interpreter's");
@@ -13729,7 +14177,7 @@ __goperl_host_invoke(goperl_frame_t *f, const goperl_gword_t *req, uint32_t reql
                  * where the function may leave another */
                 SV *const kept = mg->mg_obj;
                 mg->mg_obj = GOPERL_SV(req[4]);
-                if (uf->uf_val) r = uf->uf_val((IV)(int64_t)req[2], sv);
+                if (uf->uf_val) r = uf->uf_val(aTHX_ (IV)(int64_t)req[2], sv);
                 key = GOPERL_TOK(mg->mg_obj);
                 mg->mg_obj = kept;
                 break;
@@ -13740,16 +14188,16 @@ __goperl_host_invoke(goperl_frame_t *f, const goperl_gword_t *req, uint32_t reql
                  * there (SWIG's variables) */
                 const MGVTBL *v = mg->mg_virtual;
                 if (req[1]) {
-                    if (v->svt_set) r = v->svt_set(sv, mg);
+                    if (v->svt_set) r = v->svt_set(aTHX_ sv, mg);
                 } else if (v->svt_get) {
-                    r = v->svt_get(sv, mg);
+                    r = v->svt_get(aTHX_ sv, mg);
                 }
             } else if (req[1]) {
                 /* the mirror has no vtable of its own: perl's PL_vtbl_uvar,
                  * which calls the ufuncs with their index */
-                if (uf->uf_set) r = uf->uf_set(uf->uf_index, sv);
+                if (uf->uf_set) r = uf->uf_set(aTHX_ uf->uf_index, sv);
             } else {
-                if (uf->uf_val) r = uf->uf_val(uf->uf_index, sv);
+                if (uf->uf_val) r = uf->uf_val(aTHX_ uf->uf_index, sv);
             }
         }
         resp[0] = key;
@@ -13836,7 +14284,7 @@ static void goperl_custom_op_register(goperl_frame_t *f, Perl_ppaddr_t pp,
     h->xops[at].number = number;
     if (at == h->xop_n) h->xop_n++;
 }
-#define Perl_custom_op_register(...) goperl_custom_op_register(_gof, __VA_ARGS__)
+#define Perl_custom_op_register(...) GOPERL_LONG_CALL(goperl_custom_op_register, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 #define custom_op_register(pp, xop) \
     goperl_custom_op_register(_gof, (pp), (xop))
 /* The description an op of type OP_CUSTOM was registered with, found by the
@@ -13852,7 +14300,7 @@ static const XOP *goperl_custom_op_xop(goperl_frame_t *f, const OP *o) {
         if (h->xops[i].pp == o->op_ppaddr) return h->xops[i].xop;
     return &goperl_xop_null;
 }
-#define Perl_custom_op_xop(...) goperl_custom_op_xop(_gof, __VA_ARGS__)
+#define Perl_custom_op_xop(...) GOPERL_LONG_CALL(goperl_custom_op_xop, _gof, GOPERL_THX_DROP(__VA_ARGS__))
 #define custom_op_xop(o) goperl_custom_op_xop(_gof, (o))
 
 /* ---- character classification via the guest ----------------------------- */
@@ -14162,7 +14610,7 @@ static const char *goperl_scan_version(goperl_frame_t *f, const char *s, SV *rv,
 }
 #define scan_version(s, rv, qv) \
     goperl_scan_version(_gof, (const char *)(s), (SV *)(rv), (bool)(qv))
-#define Perl_scan_version(ctx, s, rv, qv) scan_version((s), (rv), (qv))
+#define Perl_scan_version(...) GOPERL_LONG_CALL(scan_version, GOPERL_THX_DROP(__VA_ARGS__))
 
 #define op_dump(o) goperl_do_op_dump(0, PerlIO_stderr(), (const OP *)(o))
 
@@ -14580,6 +15028,132 @@ static inline __attribute__((unused)) I32 goperl_fold_eq_locale(const char *s1,
 #define ibcmp(s1, s2, len) cBOOL(!foldEQ(s1, s2, len))
 #define ibcmp_locale(s1, s2, len) cBOOL(!foldEQ_locale(s1, s2, len))
 
+/* A multideref's items as perl with threads has them: a copy, where an item
+ * that holds an SV holds the index of its slot of the op's sub's pad
+ * (INTERNAL MDEREF_SLOTS: perl-wasm's goperl_padslot_give, which gives
+ * every such item one, and 0 for the others). Without slots, the items stay
+ * the interpreter's. */
+#define GOPERL_INT_MDEREF_SLOTS 66
+static void goperl_mderef_slots(goperl_frame_t *f, goperl_opreg_ent_t *e) {
+    OP *const o = &e->op;
+    const size_t n = o->op_aux_n;
+    const UNOP_AUX_item *const g = o->op_aux;
+    /* -> the id of the padlist, the number of items, the index of each */
+    const goperl_gword_t *const w = (const goperl_gword_t *)goperl_guest_mem(
+        f, GOPERL_INTERNAL(f, GOPERL_INT_MDEREF_SLOTS, o->gop, 0));
+    if (!w || w[1] != n) return;
+    UNOP_AUX_item *const items = (UNOP_AUX_item *)malloc(n * sizeof *items);
+    if (!items) goperl_croakf(f, "Out of memory!");
+    memcpy(items, g, n * sizeof *items);
+    for (size_t k = 0; k < n; k++)
+        if (w[2 + k]) items[k].pad_offset = (PADOFFSET)w[2 + k];
+    e->aux_guest = goperl_guest_addr(f, g);
+    e->aux_own = items;
+    o->op_aux = items;
+}
+/* The SV an item of an op's auxiliary data holds: in the interpreter's
+ * items, the SV itself; in a copy that gives the op's slots, as on perl
+ * with threads, the SV of the slot of the pad that runs. */
+static __attribute__((unused)) SV *goperl_aux_item_sv(goperl_frame_t *f, const UNOP_AUX_item *item) {
+    return goperl_guest_addr(f, item) ? (SV *)GOPERL_SV(item->uv)
+                                      : goperl_pad_sv_fetch(f, (PADOFFSET)item->pad_offset);
+}
+/* Where in the interpreter's items p, a pointer into a copy of a
+ * multideref's that this call described, is: 0 when it is none. */
+static __attribute__((unused)) uint64_t goperl_aux_guest_addr(const void *p) {
+    goperl_opreg_t *const r = goperl_opreg_v;
+    for (goperl_opreg_ent_t *e = r ? r->active : 0; e; e = e->active_next) {
+        const UNOP_AUX_item *const items = (const UNOP_AUX_item *)e->aux_own;
+        if (!e->aux_guest || (const UNOP_AUX_item *)p < items ||
+            (const UNOP_AUX_item *)p >= items + e->op.op_aux_n)
+            continue;
+        return e->aux_guest + (uint64_t)((const char *)p - (const char *)items);
+    }
+    return 0;
+}
+/* The ops described from r->pending[from] on: a multideref gets the items
+ * that name its slots, an op with a slot what the slot holds in the pad in
+ * use, which a store of native code's into it changes. */
+static void goperl_mderefs_settle(goperl_frame_t *f, goperl_opreg_t *r, uint32_t from) {
+    goperl_padinuse_t pin = {0, 0, 0, 0};
+    for (uint32_t i = from; i < r->npending; i++) {
+        goperl_opreg_ent_t *const e = r->pending[i];
+        OP *const o = &e->op;
+        if (o->op_type == OP_MULTIDEREF) {
+            goperl_mderef_slots(f, e);
+            continue;
+        }
+        if (!e->base) continue;
+        const int meth = o->gop_class == GOPERL_OPCLASS_METHOP + 1;
+        SV **const slot =
+            goperl_pad_in_use(f, &pin, o->gop_padlist, meth ? o->op_rclass_targ : o->op_padix);
+        e->base->slot_body = slot ? pin.body : 0;
+        e->base->slot_seen = slot ? *slot : 0;
+    }
+    r->npending = from;
+}
+/* The pad in use, when it is a pad of the padlist of id and has a slot at
+ * ix: the slot, else 0. It is the pad of the sub being compiled, or of the
+ * sub that runs, at its depth. pin keeps what is found for one write-back
+ * of the ops. */
+static SV **goperl_pad_in_use(goperl_frame_t *f, goperl_padinuse_t *pin, U32 id, UV ix) {
+    (void)f;
+    /* the operations that find it write the ops back, which looks for it
+     * no further than this */
+    if (goperl_padinuse_finding) return 0;
+    if (!pin->known) {
+        pin->known = 1;
+        pin->body = 0;
+        goperl_padinuse_finding = 1;
+        PAD *const pad = PL_comppad;
+        CV *cv = PL_compcv;
+        PADLIST *pl = cv ? CvPADLIST(cv) : 0;
+        if (!pad || !pl || CvDEPTH(cv) || PadlistMAX(pl) < 1 || PadlistARRAY(pl)[1] != pad) {
+            cv = find_runcv(NULL);
+            pl = cv ? CvPADLIST(cv) : 0;
+            const I32 depth = cv ? CvDEPTH(cv) : 0;
+            if (!pad || !pl || depth < 1 || depth > PadlistMAX(pl) || PadlistARRAY(pl)[depth] != pad)
+                pl = 0;
+        }
+        if (pl) {
+            pin->body = AvARRAY(pad);
+            pin->fill = AvFILLp(pad);
+            pin->id = pl->xpadl_id;
+        }
+        goperl_padinuse_finding = 0;
+    }
+    if (!pin->body || pin->id != id || (SSize_t)ix > pin->fill) return 0;
+    return &pin->body[ix];
+}
+/* What native code stored into the slot of an op in the pad in use, since
+ * the op was described, is the op's: the op holds a reference of its own to
+ * it, as the slot does. A store into the op itself (cMETHOPx_rclass(o) =
+ * ...) is the op's as it is. */
+static void goperl_padslot_flush(goperl_frame_t *f, OP *o, goperl_padinuse_t *pin) {
+    const int meth = o->gop_class == GOPERL_OPCLASS_METHOP + 1;
+    const PADOFFSET ix = meth ? o->op_rclass_targ : o->op_padix;
+    struct goperl_op_base *const b = GOPERL_OPENT(o)->base;
+    if (!ix || !o->gop_padlist || !b || !b->slot_body) return;
+    /* the slot as it was: nothing stored (a look at the memory, before the
+     * pad in use is asked for) */
+    if (b->slot_body[ix] == b->slot_seen) return;
+    SV **const slot = goperl_pad_in_use(f, pin, o->gop_padlist, ix);
+    if (!slot || pin->body != b->slot_body || *slot == b->slot_seen) return;
+    SV *const now = *slot;
+    b->slot_seen = now;
+    SV *const had = meth ? b->op_rclass_sv : b->op_sv;
+    if ((meth ? o->op_rclass_sv : o->op_sv) != had || !now || now == had) return;
+    goperl_op_setfield(f, o, meth ? GOPERL_OPF_RCLASS : GOPERL_OPF_SV, GOPERL_TOK(SvREFCNT_inc(now)));
+    if (had) SvREFCNT_dec(had);
+    if (meth) {
+        o->op_rclass_sv = now;
+        b->op_rclass_sv = now;
+    } else {
+        o->op_sv = now;
+        b->op_sv = now;
+    }
+}
+
 /* ---- a copy of the instance -----------------------------------------------
  * Loader entry: what this SDK keeps for an instance, for a copy of the
  * instance (a Clone, the child of a fork) whose interpreter memory is a
@@ -14722,6 +15296,28 @@ __goperl_shared_clone(void *dst_raw, const void *src_raw) {
             }
         dst->opreg[0] = r;
     }
+
+    /* each module's MY_CXT: a copy of the original's */
+    const goperl_cxts_t *const sx = (const goperl_cxts_t *)src->cxts;
+    if (sx && sx->n > 0) {
+        goperl_cxts_t *const x = (goperl_cxts_t *)calloc(1, sizeof *x);
+        if (!x) return -1;
+        x->v = (goperl_cxt_t *)malloc((size_t)sx->n * sizeof *x->v);
+        if (!x->v) {
+            free(x);
+            return -1;
+        }
+        x->cap = sx->n;
+        dst->cxts = x;
+        for (int32_t i = 0; i < sx->n; i++) {
+            void *const p = malloc(sx->v[i].size);
+            if (!p) return -1;
+            memcpy(p, sx->v[i].p, sx->v[i].size);
+            x->v[i] = sx->v[i];
+            x->v[i].p = p;
+            x->n++;
+        }
+    }
     return 0;
 }
 
@@ -14744,6 +15340,13 @@ __goperl_shared_release(void *raw) {
         if (__atomic_sub_fetch(a->holders, 1, __ATOMIC_ACQ_REL) == 0) free(a->holders);
         a->fn = 0;
         a->holders = 0;
+    }
+    goperl_cxts_t *const x = (goperl_cxts_t *)((goperl_shared_t *)raw)->cxts;
+    if (x) {
+        for (int32_t i = 0; i < x->n; i++) free(x->v[i].p);
+        free(x->v);
+        free(x);
+        ((goperl_shared_t *)raw)->cxts = 0;
     }
 }
 

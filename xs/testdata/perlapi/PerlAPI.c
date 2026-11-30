@@ -4904,7 +4904,10 @@ XS(XS_PerlAPI_merged_lists) {
  * of the freed operand when the interpreter is compiling; the name and
  * value of each, as native code reads them. Folding runs the ops it folds
  * and leaves PL_op and PL_curcop as a parser has them, which is put right
- * for the sub that called this. */
+ * for the sub that called this. The ops are made with the pad of the sub
+ * being compiled in use, where their targets go: the pad of the BEGIN block
+ * that calls this has slots of its own ops (the glob of the call, which
+ * perl with threads keeps there), which are no targets. */
 XS(XS_PerlAPI_folded_operand) {
     dXSARGS;
     PERL_UNUSED_VAR(items);
@@ -4915,6 +4918,8 @@ XS(XS_PerlAPI_folded_operand) {
         ENTER;
         SAVEVPTR(PL_op);
         SAVEVPTR(PL_curcop);
+        SAVECOMPPAD();
+        PAD_SET_CUR_NOSAVE(CvPADLIST(PL_compcv), 1);
         ops[0] = newUNOP(OP_NEGATE, 0, newSVOP(OP_CONST, 0, newSViv(5)));
         for (i = 1; i < 4; i++) ops[i] = newSVOP(OP_CONST, 0, newSViv(10 * i));
         LEAVE;
@@ -5876,15 +5881,15 @@ XS(XS_PerlAPI_utf8_chars) {
 }
 
 /* same_interp(): whether the interpreter (PERL_GET_CONTEXT) is the one the
- * first call saw, and the context PERL_GET_THX gives none, as in a perl
- * without MULTIPLICITY. */
+ * first call saw, and the one PERL_GET_THX gives, as in a perl with
+ * MULTIPLICITY. */
 static PerlInterpreter *PerlAPI_first_interp;
 XS(XS_PerlAPI_same_interp) {
     dXSARGS;
     PERL_UNUSED_VAR(items);
     if (!PerlAPI_first_interp) PerlAPI_first_interp = PERL_GET_CONTEXT;
     ST(0) = boolSV(PerlAPI_first_interp && PerlAPI_first_interp == PERL_GET_CONTEXT &&
-                   PERL_GET_THX == NULL);
+                   PERL_GET_THX == PERL_GET_CONTEXT);
     XSRETURN(1);
 }
 

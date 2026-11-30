@@ -121,11 +121,10 @@ func TestNativeCodeFollowsAnAddressPastTheMemory(t *testing.T) {
 	runEvalCases(t, p, cases)
 }
 
-// A module compiles and runs as against perl built without MULTIPLICITY,
-// as perl's default build is: what it declares for such a perl has no
-// context argument (an XSUB, a function of its own), and a function
-// called with none (a comparator qsort calls) uses the API. The
-// interpreter as PERL_GET_CONTEXT names it is the same from call to call.
+// A module's code that has no context argument (a function of its own, a
+// comparator qsort calls) uses the API, as the SDK reads the frame. The
+// interpreter as PERL_GET_CONTEXT names it is the same from call to call,
+// and is the one PERL_GET_THX gives.
 func TestNativeCodeWithoutContextArgument(t *testing.T) {
 	p := newHostPerl(t)
 	perlAPIInstance(t, p)
