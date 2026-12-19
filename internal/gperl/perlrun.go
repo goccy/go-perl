@@ -11,7 +11,7 @@ package gperl
 // (cc runs under it); the perl children that make itself (or guest code)
 // spawns come back as `gperl run` through the shim.
 //
-// perlswitch.go reads the command line; this file runs what it describes.
+// Package cli reads the command line; this file runs what it describes.
 
 import (
 	"context"
@@ -24,6 +24,7 @@ import (
 	"syscall"
 
 	perl "github.com/goccy/go-perl"
+	"github.com/goccy/go-perl/cli"
 )
 
 // perlRunOpts parameterizes one perl(1)-style run. Zero values mean the
@@ -90,7 +91,7 @@ func runPerlCLI(argv []string, opts perlRunOpts) (status int, err error) {
 	if env == nil {
 		env = os.Environ()
 	}
-	cmd, err := parsePerlCommand(argv, env)
+	cmd, err := cli.Parse(argv, env)
 	if err != nil {
 		return switchFailure(err, opts)
 	}
@@ -119,7 +120,7 @@ func switchFailure(err error, opts perlRunOpts) (int, error) {
 // finds them. A run that is given a directory or an environment of its own
 // is not the process, which is only lent to it: the process gets its own
 // working directory and environment back when the run is over.
-func runPerlCommand(cmd *perlCommand, opts perlRunOpts) (status int, err error) {
+func runPerlCommand(cmd *cli.Command, opts perlRunOpts) (status int, err error) {
 	if !opts.isolated && (opts.dir != "" || opts.env != nil) {
 		giveBack, err := lendProcess(opts.env)
 		if err != nil {
@@ -139,22 +140,22 @@ func runPerlCommand(cmd *perlCommand, opts perlRunOpts) (status int, err error) 
 		stderr = os.Stderr
 	}
 
-	prog := cmd.prog
-	switch cmd.action {
-	case actionUsage:
+	prog := cmd.Program
+	switch cmd.Action {
+	case cli.ActionUsage:
 		name := envValue(env, "GPERL_PERL_EXE")
 		if name == "" {
 			name = "gperl run"
 		}
-		fmt.Fprintf(stdout, perlUsage, name)
+		fmt.Fprint(stdout, cli.Usage(name))
 		return 0, nil
-	case actionVersion:
-		prog = perl.Program{Code: perlVersionProgram}
+	case cli.ActionVersion:
+		prog = cli.VersionProgram()
 	}
-	for _, note := range cmd.notes {
+	for _, note := range cmd.Notes {
 		fmt.Fprintln(stderr, note)
 	}
-	env = append(env[:len(env):len(env)], cmd.env...)
+	env = append(env[:len(env):len(env)], cmd.Env...)
 
 	if opts.project {
 		script, err := filepath.Abs(prog.File)

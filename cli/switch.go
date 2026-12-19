@@ -1,13 +1,13 @@
-package gperl
+package cli
 
 // The perl command line.
 //
-// `gperl run` takes the command line of perl(1) — perlrun's switches, the
-// program file, its arguments — and this file is its reader: a rendering
-// of the switch loop in perl.c (S_parse_body and Perl_moreswitches), switch
-// for switch, including how switches cluster and which ones take the rest
-// of their argument. Its result is a perl.Program, the description the
-// interpreter runs; nothing here executes Perl.
+// The command line of perl(1) — perlrun's switches, the program file, its
+// arguments — is read here: a rendering of the switch loop in perl.c
+// (S_parse_body and Perl_moreswitches), switch for switch, including how
+// switches cluster and which ones take the rest of their argument. Its
+// result is a perl.Program, the description the interpreter runs; nothing
+// here executes Perl.
 
 import (
 	"fmt"
@@ -20,27 +20,32 @@ import (
 	perl "github.com/goccy/go-perl"
 )
 
-// cliAction is what a command line asks for besides running a program.
-type cliAction int
+// Action is what a command line asks for besides running a program.
+type Action int
 
 const (
-	actionRun     cliAction = iota
-	actionUsage             // -h, -?, --help
-	actionVersion           // -v, --version
+	ActionRun     Action = iota // run Program
+	ActionUsage                 // -h, -?, --help: print Usage
+	ActionVersion               // -v, --version: run VersionProgram
 )
 
-// perlCommand is one parsed perl command line.
-type perlCommand struct {
-	prog   perl.Program
-	action cliAction
-	// switches reports whether the command line itself carried a switch.
-	switches bool
+// Command is one parsed perl command line.
+type Command struct {
+	// Program is the program the command line describes.
+	Program perl.Program
+	// Action is what the command line asks for.
+	Action Action
+	// Switches reports whether the command line itself carried a switch.
+	Switches bool
+	// Env holds the environment variables the switches set (-d), each
+	// "name=value", for the environment of the program.
+	Env []string
+	// Notes are the diagnostics perl prints on standard error while it
+	// reads the switches (-D).
+	Notes []string
+
 	// search looks the program file up on PATH (-S).
 	search bool
-	// env holds the environment variables the switches set (-d).
-	env []string
-	// notes are the diagnostics perl prints while reading the switches.
-	notes []string
 
 	// The current input record separator, which -l copies: rs when rsSet,
 	// "\n" otherwise; rsUndef is -g and -0777.
@@ -58,12 +63,14 @@ type perlCommand struct {
 // look for one.
 const bitBucketPath = "/dev/null"
 
-// parsePerlCommand reads a perl command line: argv without the command
-// name, and the environment it is given in (for PERL5OPT and, under -S,
-// PATH).
-func parsePerlCommand(argv, env []string) (*perlCommand, error) {
-	c := &perlCommand{}
-	c.prog.CommandLine = append([]string{}, argv...)
+// Parse reads a perl command line: argv without the command name, and the
+// environment it is given in, each "name=value" (for PERL5OPT and, under
+// -S, PATH). -S looks the program up in the host's filesystem. The error
+// of a command line perl refuses is perl's message for it, without the
+// final period perl prints.
+func Parse(argv, env []string) (*Command, error) {
+	c := &Command{}
+	c.Program.CommandLine = append([]string{}, argv...)
 	i := 0
 args:
 	for ; i < len(argv); i++ {
@@ -71,7 +78,7 @@ args:
 		if len(a) < 2 || a[0] != '-' {
 			break
 		}
-		c.switches = true
+		c.Switches = true
 		s := a[1:]
 		for s != "" {
 			switch ch := s[0]; ch {
@@ -81,7 +88,7 @@ args:
 				if err != nil {
 					return nil, err
 				}
-				if c.action != actionRun {
+				if c.Action != ActionRun {
 					return c, nil
 				}
 				if !more {
@@ -102,16 +109,16 @@ args:
 				}
 				s = ""
 			case 't':
-				if c.prog.Taint == perl.TaintOff {
-					c.prog.Taint = perl.TaintWarn
+				if c.Program.Taint == perl.TaintOff {
+					c.Program.Taint = perl.TaintWarn
 				}
 				s = s[1:]
 			case 'T':
-				c.prog.Taint = perl.TaintOn
+				c.Program.Taint = perl.TaintOn
 				s = s[1:]
 			case 'E', 'e':
 				if ch == 'E' {
-					c.prog.Features = true
+					c.Program.Features = true
 				}
 				code := s[1:]
 				if code == "" {
@@ -121,7 +128,7 @@ args:
 					i++
 					code = argv[i]
 				}
-				c.prog.Code = append(c.prog.Code, code)
+				c.Program.Code = append(c.Program.Code, code)
 				s = ""
 			case 'f':
 				// No sitecustomize.pl: the embedded perl never loads one.
@@ -135,7 +142,7 @@ args:
 				if dir == "" {
 					return nil, fmt.Errorf("No directory specified for -I")
 				}
-				c.prog.Inc = append(c.prog.Inc, dir)
+				c.Program.Inc = append(c.Program.Inc, dir)
 				s = ""
 			case 'S':
 				c.search = true
@@ -144,15 +151,15 @@ args:
 				c.bitBucket = true
 				s = s[1:]
 				if strings.HasPrefix(s, ":") {
-					c.prog.Preamble = append(c.prog.Preamble,
+					c.Program.Preamble = append(c.Program.Preamble,
 						"use Config; Config::config_vars(qw\x00"+s[1:]+"\x00)")
 					s = ""
 				} else {
-					c.prog.Preamble = append(c.prog.Preamble, "use Config; Config::_V()")
+					c.Program.Preamble = append(c.Program.Preamble, "use Config; Config::_V()")
 				}
 			case 'x':
-				c.prog.Extract = true
-				c.prog.ExtractDir = s[1:]
+				c.Program.Extract = true
+				c.Program.ExtractDir = s[1:]
 				s = ""
 			case '-':
 				long := s[1:]
@@ -162,10 +169,10 @@ args:
 				}
 				switch long {
 				case "version":
-					c.action = actionVersion
+					c.Action = ActionVersion
 					return c, nil
 				case "help":
-					c.action = actionUsage
+					c.Action = ActionUsage
 					return c, nil
 				}
 				return nil, unrecognizedSwitch(s)
@@ -178,38 +185,38 @@ args:
 	if err := c.applyPERL5OPT(envValue(env, "PERL5OPT")); err != nil {
 		return nil, err
 	}
-	if c.action != actionRun {
+	if c.Action != ActionRun {
 		return c, nil
 	}
 
 	rest := argv[i:]
 	switch {
-	case c.prog.Code != nil:
+	case c.Program.Code != nil:
 	case c.bitBucket:
-		c.prog.File = bitBucketPath
+		c.Program.File = bitBucketPath
 		if len(rest) > 0 {
 			rest = rest[1:] // perl skips it as the program's name
 		}
 	case len(rest) == 0:
-		c.prog.Stdin = true
+		c.Program.Stdin = true
 	case rest[0] == "-":
-		c.prog.Stdin = true
+		c.Program.Stdin = true
 		rest = rest[1:]
 	default:
-		c.prog.File = rest[0]
+		c.Program.File = rest[0]
 		rest = rest[1:]
 		if c.search {
-			found, err := searchProgram(c.prog.File, envValue(env, "PATH"))
+			found, err := searchProgram(c.Program.File, envValue(env, "PATH"))
 			if err != nil {
 				return nil, err
 			}
-			c.prog.File = found
+			c.Program.File = found
 		}
 	}
 	if c.defines {
 		rest = c.takeDefines(rest)
 	}
-	c.prog.Args = append([]string(nil), rest...)
+	c.Program.Args = append([]string(nil), rest...)
 	return c, nil
 }
 
@@ -244,7 +251,7 @@ func untilSpace(s string) (word, rest string) {
 // moreSwitches applies the switch at s[0] — one of those that may also
 // appear in PERL5OPT — and returns what follows it. more is false when the
 // switch ends its argument.
-func (c *perlCommand) moreSwitches(s string) (rest string, more bool, err error) {
+func (c *Command) moreSwitches(s string) (rest string, more bool, err error) {
 	switch ch := s[0]; ch {
 	case '0':
 		return c.recordSeparator(s)
@@ -253,25 +260,25 @@ func (c *perlCommand) moreSwitches(s string) (rest string, more bool, err error)
 		if err != nil {
 			return "", false, err
 		}
-		c.prog.Unicode = &flags
+		c.Program.Unicode = &flags
 		return rest, true, nil
 	case 'F':
 		pattern, rest := untilSpace(s[1:])
-		c.prog.SplitPattern = &pattern
-		c.prog.AutoSplit = true
+		c.Program.SplitPattern = &pattern
+		c.Program.AutoSplit = true
 		c.loop(perl.LoopRead)
 		return rest, true, nil
 	case 'a':
-		c.prog.AutoSplit = true
+		c.Program.AutoSplit = true
 		c.loop(perl.LoopRead)
 		return s[1:], true, nil
 	case 'c':
-		c.prog.SyntaxOnly = true
+		c.Program.SyntaxOnly = true
 		return s[1:], true, nil
 	case 'd':
 		return c.debugger(s[1:])
 	case 'D':
-		c.notes = append(c.notes, "Recompile perl with -DDEBUGGING to use -D switch (did you mean -d ?)")
+		c.Notes = append(c.Notes, "Recompile perl with -DDEBUGGING to use -D switch (did you mean -d ?)")
 		s = s[1:]
 		for s != "" && isWordChar(s[0]) {
 			s = s[1:]
@@ -279,15 +286,15 @@ func (c *perlCommand) moreSwitches(s string) (rest string, more bool, err error)
 		return s, true, nil
 	case 'g':
 		c.rsSet, c.rsUndef, c.rs = true, true, ""
-		c.prog.Slurp = true
-		c.prog.RecordSeparator = nil
+		c.Program.Slurp = true
+		c.Program.RecordSeparator = nil
 		return s[1:], true, nil
 	case '?', 'h':
-		c.action = actionUsage
+		c.Action = ActionUsage
 		return "", false, nil
 	case 'i':
 		suffix, rest := untilSpace(s[1:])
-		c.prog.InPlace = &suffix
+		c.Program.InPlace = &suffix
 		return rest, true, nil
 	case 'I':
 		// The PERL5OPT form: the directory follows in the same word, and
@@ -297,7 +304,7 @@ func (c *perlCommand) moreSwitches(s string) (rest string, more bool, err error)
 		if dir == "" {
 			return "", false, fmt.Errorf("No directory specified for -I")
 		}
-		c.prog.Inc = append([]string{dir}, c.prog.Inc...)
+		c.Program.Inc = append([]string{dir}, c.Program.Inc...)
 		return "", false, nil
 	case 'l':
 		return c.lineEndings(s[1:])
@@ -318,22 +325,22 @@ func (c *perlCommand) moreSwitches(s string) (rest string, more bool, err error)
 	case 'u':
 		return "", false, fmt.Errorf("-u (dump core after parsing the program) is not available")
 	case 'U':
-		c.prog.Unsafe = true
+		c.Program.Unsafe = true
 		return s[1:], true, nil
 	case 'v':
-		c.action = actionVersion
+		c.Action = ActionVersion
 		return "", false, nil
 	case 'w':
 		// -w does not undo an earlier -W or -X.
-		if c.prog.Warnings == perl.WarningsDefault {
-			c.prog.Warnings = perl.WarningsOn
+		if c.Program.Warnings == perl.WarningsDefault {
+			c.Program.Warnings = perl.WarningsOn
 		}
 		return s[1:], true, nil
 	case 'W':
-		c.prog.Warnings = perl.WarningsAll
+		c.Program.Warnings = perl.WarningsAll
 		return s[1:], true, nil
 	case 'X':
-		c.prog.Warnings = perl.WarningsNone
+		c.Program.Warnings = perl.WarningsNone
 		return s[1:], true, nil
 	case ' ':
 		s = strings.TrimLeft(s, " ")
@@ -348,18 +355,18 @@ func (c *perlCommand) moreSwitches(s string) (rest string, more bool, err error)
 }
 
 // loop turns on the input loop; -p wins over -n.
-func (c *perlCommand) loop(mode perl.LoopMode) {
-	if mode > c.prog.Loop {
-		c.prog.Loop = mode
+func (c *Command) loop(mode perl.LoopMode) {
+	if mode > c.Program.Loop {
+		c.Program.Loop = mode
 	}
 }
 
 // recordSeparator is -0: s starts at the '0'.
-func (c *perlCommand) recordSeparator(s string) (rest string, more bool, err error) {
+func (c *Command) recordSeparator(s string) (rest string, more bool, err error) {
 	set := func(rs string) {
 		c.rsSet, c.rsUndef, c.rs = true, false, rs
-		c.prog.Slurp = false
-		c.prog.RecordSeparator = &rs
+		c.Program.Slurp = false
+		c.Program.RecordSeparator = &rs
 	}
 	if len(s) > 2 && s[1] == 'x' {
 		digits := s[2:]
@@ -389,8 +396,8 @@ func (c *perlCommand) recordSeparator(s string) (rest string, more bool, err err
 	switch {
 	case v > 0xff:
 		c.rsSet, c.rsUndef, c.rs = true, true, ""
-		c.prog.Slurp = true
-		c.prog.RecordSeparator = nil
+		c.Program.Slurp = true
+		c.Program.RecordSeparator = nil
 	case v == 0 && n >= 2:
 		set("") // paragraph mode
 	default:
@@ -408,7 +415,7 @@ func validRune(r rune) bool {
 }
 
 // lineEndings is -l: s is what follows the 'l'.
-func (c *perlCommand) lineEndings(s string) (rest string, more bool, err error) {
+func (c *Command) lineEndings(s string) (rest string, more bool, err error) {
 	if s != "" && '0' <= s[0] && s[0] <= '9' {
 		// Three octal digits, four when the first is 0.
 		limit := 3
@@ -421,7 +428,7 @@ func (c *perlCommand) lineEndings(s string) (rest string, more bool, err error) 
 			n++
 		}
 		end := string([]byte{byte(v)})
-		c.prog.LineEnd = &end
+		c.Program.LineEnd = &end
 		return s[n:], true, nil
 	}
 	// No number: the output separator is the input separator as it stands
@@ -435,15 +442,15 @@ func (c *perlCommand) lineEndings(s string) (rest string, more bool, err error) 
 	case c.rsSet:
 		end = c.rs
 	}
-	c.prog.LineEnd = &end
+	c.Program.LineEnd = &end
 	return s, true, nil
 }
 
 // debugger is -d: s is what follows the 'd'.
-func (c *perlCommand) debugger(s string) (rest string, more bool, err error) {
+func (c *Command) debugger(s string) (rest string, more bool, err error) {
 	if strings.HasPrefix(s, "t") && (len(s) == 1 || !isWordChar(s[1])) {
 		s = s[1:]
-		c.env = append(c.env, "PERL5DB_THREADED=1")
+		c.Env = append(c.Env, "PERL5DB_THREADED=1")
 	}
 	if s != "" && (s[0] == ':' || s[0] == '=') {
 		s = s[1:]
@@ -461,16 +468,16 @@ func (c *perlCommand) debugger(s string) (rest string, more bool, err error) {
 		} else {
 			stmt += s
 		}
-		c.env = append(c.env, "PERL5DB="+stmt)
+		c.Env = append(c.Env, "PERL5DB="+stmt)
 		s = ""
 	}
-	c.prog.Debug = true
+	c.Program.Debug = true
 	return s, true, nil
 }
 
 // useModule is -M and -m: the statement that loads the module is compiled
 // ahead of the program.
-func (c *perlCommand) useModule(option byte, s string) error {
+func (c *Command) useModule(option byte, s string) error {
 	use := "use "
 	if strings.HasPrefix(s, "-") {
 		use = " no "
@@ -509,7 +516,7 @@ func (c *perlCommand) useModule(option byte, s string) error {
 		// -M'Module qw(a b)': the text is the rest of the statement.
 		stmt = use + s
 	}
-	c.prog.Preamble = append(c.prog.Preamble, stmt)
+	c.Program.Preamble = append(c.Program.Preamble, stmt)
 	return nil
 }
 
@@ -579,13 +586,13 @@ func parseUnicodeOptions(s string) (flags uint32, rest string, err error) {
 
 // applyPERL5OPT applies the switches of the PERL5OPT environment variable,
 // which perl reads after its command line. Each word holds one switch.
-func (c *perlCommand) applyPERL5OPT(opt string) error {
-	if c.prog.Taint == perl.TaintOn {
+func (c *Command) applyPERL5OPT(opt string) error {
+	if c.Program.Taint == perl.TaintOn {
 		return nil // ignored under taint checks
 	}
 	s := strings.TrimLeftFunc(opt, func(r rune) bool { return r < 0x80 && isPerlSpace(byte(r)) })
 	if strings.HasPrefix(s, "-T") {
-		c.prog.Taint = perl.TaintOn
+		c.Program.Taint = perl.TaintOn
 		return nil
 	}
 	for s != "" {
@@ -607,8 +614,8 @@ func (c *perlCommand) applyPERL5OPT(opt string) error {
 		var word string
 		word, s = untilSpace(s)
 		if word[0] == 't' {
-			if c.prog.Taint == perl.TaintOff {
-				c.prog.Taint = perl.TaintWarn
+			if c.Program.Taint == perl.TaintOff {
+				c.Program.Taint = perl.TaintWarn
 			}
 			continue
 		}
@@ -621,7 +628,7 @@ func (c *perlCommand) applyPERL5OPT(opt string) error {
 
 // takeDefines strips the -name and -name=value arguments that lead args
 // (-s) and records them.
-func (c *perlCommand) takeDefines(args []string) []string {
+func (c *Command) takeDefines(args []string) []string {
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		a := args[0]
 		if a == "-" {
@@ -632,9 +639,9 @@ func (c *perlCommand) takeDefines(args []string) []string {
 			break
 		}
 		if name, value, ok := strings.Cut(a[1:], "="); ok {
-			c.prog.Defines = append(c.prog.Defines, perl.Define{Name: name, Value: &value})
+			c.Program.Defines = append(c.Program.Defines, perl.Define{Name: name, Value: &value})
 		} else {
-			c.prog.Defines = append(c.prog.Defines, perl.Define{Name: name})
+			c.Program.Defines = append(c.Program.Defines, perl.Define{Name: name})
 		}
 	}
 	return args
@@ -658,8 +665,13 @@ func searchProgram(name, path string) (string, error) {
 	return "", fmt.Errorf("Can't find %s on PATH", name)
 }
 
-// perlUsage is perl -h's text.
-const perlUsage = `
+// Usage returns the text perl -h prints, for the command name.
+func Usage(name string) string {
+	return fmt.Sprintf(usage, name)
+}
+
+// usage is the text of perl -h.
+const usage = `
 Usage: %s [switches] [--] [programfile] [arguments]
   -0[octal/hexadecimal] specify record separator (\0, if no argument)
   -a                    autosplit mode with -n or -p (splits $_ into @F)
@@ -694,8 +706,14 @@ Run 'perldoc perl' for more help with Perl.
 
 `
 
-// perlVersionProgram prints perl -v's text for the embedded interpreter.
-var perlVersionProgram = []string{
+// VersionProgram returns the program that prints the text of perl -v for
+// the embedded interpreter.
+func VersionProgram() perl.Program {
+	return perl.Program{Code: append([]string(nil), versionProgram...)}
+}
+
+// versionProgram is the text of VersionProgram.
+var versionProgram = []string{
 	`use Config;`,
 	`my ($revision, $version, $subversion) = (sprintf('%vd', $^V) =~ /(\d+)\.(\d+)\.(\d+)/);`,
 	`print "\nThis is perl $revision, version $version, subversion $subversion ($^V) built for $Config{archname}\n\n";`,
