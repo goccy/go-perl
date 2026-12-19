@@ -90,6 +90,9 @@ func endOfProcess(status int, err error) (int, error) {
 		return status, err
 	}
 	internal.DieOfSignal(killed.Signal)
+	if sig, ok := killed.HostSignal(); ok {
+		return 128 + int(sig), nil
+	}
 	return 128 + killed.Signal, nil
 }
 

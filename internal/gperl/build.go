@@ -447,8 +447,11 @@ func main() {
 	var killed *perl.SignalError
 	if errors.As(err, &killed) {
 		// A signal ended the program: report it the way a shell reports a
-		// signal death.
+		// signal death, with the host's number of the signal.
 		cleanup()
+		if sig, ok := killed.HostSignal(); ok {
+			os.Exit(128 + int(sig))
+		}
 		os.Exit(128 + killed.Signal)
 	}
 	if err != nil {

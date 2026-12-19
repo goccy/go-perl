@@ -24,5 +24,9 @@ func ExitCode(err error) (int, bool) {
 // output — and the instance must only be Closed.
 //
 // Signal is the signal's number as the program knows it, which is Linux's
-// numbering on every host (SIGTERM is 15, SIGUSR1 is 10).
+// numbering on every host (SIGTERM is 15, SIGUSR1 is 10). HostSignal
+// returns the host's signal for it (SIGUSR1 is 30 on darwin), for the
+// embedder to end its process by that signal or to report the status of
+// the signal death. Its ok is false when the host has no such signal, and
+// on a host that is not Unix.
 type SignalError = internal.SignalError
