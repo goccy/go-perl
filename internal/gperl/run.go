@@ -13,6 +13,7 @@ import (
 	"os"
 
 	perl "github.com/goccy/go-perl"
+	"github.com/goccy/go-perl/cli"
 	goperlfs "github.com/goccy/go-perl/fs"
 	"github.com/goccy/go-perl/internal"
 )
@@ -71,7 +72,7 @@ func HostConfig() (perl.Config, error) {
 // The program is this process: when a signal ends it, Run does not return —
 // the process dies of that signal.
 func Run(script string, args []string) (status int, err error) {
-	cmd := &perlCommand{prog: perl.Program{File: script, Args: args}}
+	cmd := &cli.Command{Program: perl.Program{File: script, Args: args}}
 	return endOfProcess(runPerlCommand(cmd, perlRunOpts{project: true}))
 }
 
@@ -115,16 +116,16 @@ func RunCLI(argv []string) (status int, err error) {
 // semantics.
 func runCommandLine(argv []string, projects bool) (status int, err error) {
 	env := os.Environ()
-	cmd, err := parsePerlCommand(argv, env)
+	cmd, err := cli.Parse(argv, env)
 	if err != nil {
 		return switchFailure(err, perlRunOpts{})
 	}
-	project := projects && !cmd.switches && cmd.action == actionRun && cmd.prog.File != "" &&
+	project := projects && !cmd.Switches && cmd.Action == cli.ActionRun && cmd.Program.File != "" &&
 		envValue(env, "GPERL_PERL_PRELOAD") == ""
 	if project {
 		// A program file that is not there is no project: perl says that
 		// it cannot open it, and ends with the status of that error.
-		if st, err := os.Stat(cmd.prog.File); err != nil || st.IsDir() {
+		if st, err := os.Stat(cmd.Program.File); err != nil || st.IsDir() {
 			project = false
 		}
 	}

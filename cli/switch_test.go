@@ -1,9 +1,6 @@
-package gperl
+package cli
 
 import (
-	"bytes"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,7 +11,7 @@ import (
 func ptr[T any](v T) *T { return &v }
 
 // Each case is a perl command line and the program it describes.
-func TestParsePerlCommand(t *testing.T) {
+func TestParse(t *testing.T) {
 	cases := []struct {
 		name string
 		argv []string
@@ -104,14 +101,14 @@ func TestParsePerlCommand(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd, err := parsePerlCommand(tc.argv, tc.env)
+			cmd, err := Parse(tc.argv, tc.env)
 			if err != nil {
-				t.Fatalf("parsePerlCommand(%q): %v", tc.argv, err)
+				t.Fatalf("Parse(%q): %v", tc.argv, err)
 			}
-			if cmd.action != actionRun {
-				t.Fatalf("action = %d, want a run", cmd.action)
+			if cmd.Action != ActionRun {
+				t.Fatalf("action = %d, want a run", cmd.Action)
 			}
-			got := cmd.prog
+			got := cmd.Program
 			if len(got.Args) == 0 {
 				got.Args = nil
 			}
@@ -121,7 +118,7 @@ func TestParsePerlCommand(t *testing.T) {
 			}
 			got.CommandLine = nil
 			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("parsePerlCommand(%q)\n got %+v\nwant %+v", tc.argv, describe(got), describe(tc.want))
+				t.Fatalf("Parse(%q)\n got %+v\nwant %+v", tc.argv, describe(got), describe(tc.want))
 			}
 		})
 	}
@@ -144,29 +141,29 @@ func describe(p perl.Program) map[string]any {
 	return m
 }
 
-func TestParsePerlCommandDebuggerModule(t *testing.T) {
-	cmd, err := parsePerlCommand([]string{"-d:NYTProf=start=no", "a.pl"}, nil)
+func TestParseDebuggerModule(t *testing.T) {
+	cmd, err := Parse([]string{"-d:NYTProf=start=no", "a.pl"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cmd.prog.Debug || !reflect.DeepEqual(cmd.env, []string{"PERL5DB=use Devel::NYTProf split(/,/,q{start=no});"}) {
-		t.Fatalf("Debug=%v env=%q", cmd.prog.Debug, cmd.env)
+	if !cmd.Program.Debug || !reflect.DeepEqual(cmd.Env, []string{"PERL5DB=use Devel::NYTProf split(/,/,q{start=no});"}) {
+		t.Fatalf("Debug=%v env=%q", cmd.Program.Debug, cmd.Env)
 	}
 }
 
-func TestParsePerlCommandActions(t *testing.T) {
-	for argv, want := range map[string]cliAction{
-		"-v": actionVersion, "--version": actionVersion,
-		"-h": actionUsage, "--help": actionUsage, "-w -?": actionUsage,
+func TestParseActions(t *testing.T) {
+	for argv, want := range map[string]Action{
+		"-v": ActionVersion, "--version": ActionVersion,
+		"-h": ActionUsage, "--help": ActionUsage, "-w -?": ActionUsage,
 	} {
-		cmd, err := parsePerlCommand(strings.Fields(argv), nil)
-		if err != nil || cmd.action != want {
+		cmd, err := Parse(strings.Fields(argv), nil)
+		if err != nil || cmd.Action != want {
 			t.Fatalf("%s: action=%v err=%v, want %v", argv, cmd, err, want)
 		}
 	}
 }
 
-func TestParsePerlCommandErrors(t *testing.T) {
+func TestParseErrors(t *testing.T) {
 	for _, tc := range []struct {
 		argv []string
 		env  []string
@@ -184,106 +181,13 @@ func TestParsePerlCommandErrors(t *testing.T) {
 		{[]string{"-C512", "-e1"}, nil, "Unknown Unicode option value 512"},
 		{[]string{"-e1"}, []string{"PERL5OPT=-e1"}, "Illegal switch in PERL5OPT: -e"},
 	} {
-		_, err := parsePerlCommand(tc.argv, tc.env)
+		_, err := Parse(tc.argv, tc.env)
 		got := ""
 		if err != nil {
 			got = err.Error()
 		}
 		if got != tc.want {
-			t.Errorf("parsePerlCommand(%q): error %q, want %q", tc.argv, got, tc.want)
+			t.Errorf("Parse(%q): error %q, want %q", tc.argv, got, tc.want)
 		}
-	}
-}
-
-// runCLI runs a perl command line in dir and returns the process's
-// status and output.
-func runCLI(t *testing.T, dir, stdin string, argv ...string) (status int, stdout, stderr string) {
-	t.Helper()
-	var out, errOut bytes.Buffer
-	status, err := runPerlCLI(argv, perlRunOpts{
-		dir: dir, stdin: strings.NewReader(stdin), stdout: &out, stderr: &errOut,
-	})
-	if err != nil {
-		t.Fatalf("perl %q: %v", argv, err)
-	}
-	return status, out.String(), errOut.String()
-}
-
-// The command lines the CPAN toolchain and its test suites use.
-func TestPerlCommandLines(t *testing.T) {
-	dir := t.TempDir()
-	write := func(name, src string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("caller.pl", "print defined(caller()) ? \"called\\n\" : \"main\\n\"; print \"$0 @ARGV\\n\";\n")
-	write("shebang.pl", "#!perl -l\nprint 'x'; print 'y';\n")
-	write("taint.t", "#!/usr/bin/perl -T\nprint \"taint ${^TAINT}\\n\";\n")
-	write("lines.txt", "b 2\na 1\n")
-	write("Mod.pm", "package Mod; sub import { shift; print \"import(@_)\\n\" } 1;\n")
-
-	for _, tc := range []struct {
-		name   string
-		stdin  string
-		argv   []string
-		status int
-		stdout string
-		stderr string
-	}{
-		{name: "script is the main program", argv: []string{"caller.pl", "a", "b"},
-			stdout: "main\ncaller.pl a b\n"},
-		{name: "program on standard input", stdin: "print qq(from stdin\\n);",
-			stdout: "from stdin\n"},
-		{name: "program on standard input, dash", stdin: "print qq(@ARGV\\n);", argv: []string{"-", "x"},
-			stdout: "x\n"},
-		{name: "-C0", argv: []string{"-C0", "-e", `print "ok ${^UNICODE}\n"`},
-			stdout: "ok 0\n"},
-		{name: "-n loop", stdin: "a\nb\n", argv: []string{"-ne", "print uc"},
-			stdout: "A\nB\n"},
-		{name: "-lane over a file", argv: []string{"-lane", "print $F[1]", "lines.txt"},
-			stdout: "2\n1\n"},
-		{name: "switches on the #! line", argv: []string{"shebang.pl"},
-			stdout: "x\ny\n"},
-		{name: "-T on the command line and the #! line", argv: []string{"-T", "taint.t"},
-			stdout: "taint 1\n"},
-		{name: "-T only on the #! line", argv: []string{"taint.t"},
-			status: 255, stderr: "\"-T\" is on the #! line, it must also be used on the command line at taint.t line 1.\n"},
-		{name: "-M with an import list", argv: []string{"-I.", "-MMod=a,b", "-e", "1"},
-			stdout: "import(a b)\n"},
-		{name: "-m imports nothing", argv: []string{"-I.", "-mMod", "-e", "print qq(loaded\\n) if $INC{'Mod.pm'}"},
-			stdout: "loaded\n"},
-		{name: "-s", argv: []string{"-s", "-e", `print "$x $y @ARGV\n"`, "--", "-x", "-y=5", "rest"},
-			stdout: "1 5 rest\n"},
-		{name: "-c", argv: []string{"-c", "caller.pl"},
-			stderr: "caller.pl syntax OK\n"},
-		{name: "-V:name", argv: []string{"-V:version"},
-			stdout: "version='5.44.0';\n"},
-		{name: "exit status", argv: []string{"-e", "exit 3"},
-			status: 3},
-		{name: "END sets the status", argv: []string{"-e", "END { $? = 9 }"},
-			status: 9},
-		{name: "unknown switch", argv: []string{"-z"},
-			status: 255, stderr: "Unrecognized switch: -z  (-h will show valid options).\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			status, stdout, stderr := runCLI(t, dir, tc.stdin, tc.argv...)
-			if status != tc.status || stdout != tc.stdout || stderr != tc.stderr {
-				t.Fatalf("perl %q\n got status=%d stdout=%q stderr=%q\nwant status=%d stdout=%q stderr=%q",
-					tc.argv, status, stdout, stderr, tc.status, tc.stdout, tc.stderr)
-			}
-		})
-	}
-}
-
-func TestPerlVersionAndUsage(t *testing.T) {
-	status, stdout, _ := runCLI(t, t.TempDir(), "", "-v")
-	if status != 0 || !strings.HasPrefix(stdout, "\nThis is perl 5, version 44, subversion 0 (v5.44.0) built for ") {
-		t.Fatalf("-v: status=%d stdout=%q", status, stdout)
-	}
-	status, stdout, _ = runCLI(t, t.TempDir(), "", "-h")
-	if status != 0 || !strings.HasPrefix(stdout, "\nUsage: gperl run [switches] [--] [programfile] [arguments]\n") {
-		t.Fatalf("-h: status=%d stdout=%q", status, stdout)
 	}
 }
