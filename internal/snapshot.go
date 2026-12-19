@@ -32,6 +32,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 
 	wasm2go "github.com/goccy/perlwasm2go"
@@ -49,8 +50,11 @@ import (
 // until they are written (under Linux's strict overcommit policy, until
 // the memory grows to them: the mapping is accessible only as far as the
 // memory's size), so a machine with less memory maps it as well.
-// 8 GiB, as llama-wasm declares for its memory64 module.
-const defaultMemoryCeiling = 8 << 30
+// 8 GiB, as llama-wasm declares for its memory64 module. A 32-bit
+// process can neither hold 8 GiB in an int nor map it, and it maps the
+// memory of each clone and fork child in the same 4 GiB, so there it is
+// 256 MiB.
+const defaultMemoryCeiling = 1 << (28 + 5*(strconv.IntSize/64))
 
 // wasmPage is the size of a page of linear memory.
 const wasmPage = 65536

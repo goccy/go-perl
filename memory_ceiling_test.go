@@ -2,6 +2,7 @@ package perl_test
 
 import (
 	"context"
+	"strconv"
 	"testing"
 )
 
@@ -14,6 +15,9 @@ import (
 // first of a process, on memory of its own, and the ones built on the
 // process's snapshot.
 func TestProgramMemoryGrowsPastHalfAGigabyte(t *testing.T) {
+	if strconv.IntSize == 32 {
+		t.Skip("the default limit of a 32-bit process is 256 MiB")
+	}
 	const size = 520 << 20
 	for i := 0; i < 2; i++ {
 		p := newPerl(t)

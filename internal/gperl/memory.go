@@ -2,6 +2,7 @@ package gperl
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -38,8 +39,8 @@ func parseMemoryLimit(value string) (int, error) {
 	if shift > 0 {
 		digits = value[:len(value)-1]
 	}
-	n, err := strconv.ParseUint(digits, 10, 63)
-	if err != nil || n == 0 || strings.HasPrefix(digits, "+") || n > (1<<63-1)>>shift {
+	n, err := strconv.ParseUint(digits, 10, strconv.IntSize-1)
+	if err != nil || n == 0 || strings.HasPrefix(digits, "+") || n > math.MaxInt>>shift {
 		return 0, fmt.Errorf("%s=%q: want a number of bytes (with K, M, G or T), or host", memoryLimitEnv, value)
 	}
 	return int(n << shift), nil
