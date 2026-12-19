@@ -112,7 +112,7 @@ func TestFileOffsetsBeyondFourGigabytes(t *testing.T) {
 	// A file with a hole: no host this runs on stores the five gigabytes.
 	if err := f.Truncate(size); err != nil {
 		f.Close()
-		t.Skipf("no file of %d bytes here: %v", size, err)
+		t.Skipf("no file of %d bytes here: %v", int64(size), err)
 	}
 	if _, err := f.WriteAt([]byte("tail"), size-4); err != nil {
 		f.Close()
@@ -276,7 +276,7 @@ func TestScalarIntegerAccessors(t *testing.T) {
 		{"int64 min", perl.ValueOf(int64(math.MinInt64)), perl.KindInt, math.MinInt64, 1 << 63, "-9223372036854775808"},
 		{"uint64 max", perl.ValueOf(uint64(math.MaxUint64)), perl.KindUint, -1, math.MaxUint64, "18446744073709551615"},
 		{"uint64 that an int64 holds", perl.ValueOf(uint64(42)), perl.KindInt, 42, 42, "42"},
-		{"uint", perl.ValueOf(uint(1) << 40), perl.KindInt, 1 << 40, 1 << 40, "1099511627776"},
+		{"uint", perl.ValueOf(uint(1) << 30), perl.KindInt, 1 << 30, 1 << 30, "1073741824"},
 		{"uint32 max", perl.ValueOf(uint32(math.MaxUint32)), perl.KindInt, math.MaxUint32, math.MaxUint32, "4294967295"},
 		{"a string of an integer beyond 2**53", perl.ValueOf("-9007199254740993"), perl.KindString, -9007199254740993, 1<<64 - 9007199254740993, "-9007199254740993"},
 		{"a string of the largest unsigned integer", perl.ValueOf("18446744073709551615"), perl.KindString, -1, math.MaxUint64, "18446744073709551615"},

@@ -3,6 +3,8 @@ package internal
 import (
 	"encoding/binary"
 	"errors"
+	"math"
+	"strconv"
 	"testing"
 	"testing/fstest"
 )
@@ -91,24 +93,28 @@ func TestHostMemoryOf(t *testing.T) {
 // set (to a page), and the host's memory when asked for.
 func TestMemoryCeiling(t *testing.T) {
 	const least = 16 << 20
-	if got := memoryCeiling(InstanceOptions{}, least); got != 8<<30 {
-		t.Errorf("no limit set: %d, want 8 GiB", got)
+	if got := memoryCeiling(InstanceOptions{}, least); got != defaultMemoryCeiling {
+		t.Errorf("no limit set: %d, want %d", got, defaultMemoryCeiling)
 	}
-	if got := memoryCeiling(InstanceOptions{MaxMemoryBytes: 10<<30 + 12345}, least); got != 10<<30 {
-		t.Errorf("10 GiB and a bit: %d, want 10 GiB", got)
-	}
-	if got := memoryCeiling(InstanceOptions{MaxMemoryBytes: 1 << 40}, least); got != 1<<40 {
-		t.Errorf("1 TiB: %d, want 1 TiB", got)
+	if strconv.IntSize == 64 {
+		// Variables, so that the test builds where an int has 32 bits.
+		gib := 1 << 30
+		if got := memoryCeiling(InstanceOptions{MaxMemoryBytes: 10*gib + 12345}, least); got != 10*gib {
+			t.Errorf("10 GiB and a bit: %d, want 10 GiB", got)
+		}
+		if got := memoryCeiling(InstanceOptions{MaxMemoryBytes: gib << 10}, least); got != gib<<10 {
+			t.Errorf("1 TiB: %d, want 1 TiB", got)
+		}
 	}
 	if got := memoryCeiling(InstanceOptions{MaxMemoryBytes: 64 << 20}, least); got != 64<<20 {
 		t.Errorf("64 MiB: %d, want 64 MiB", got)
 	}
-	if got := memoryCeiling(InstanceOptions{MaxMemoryBytes: 1 << 20}, least); got != 8<<30 {
+	if got := memoryCeiling(InstanceOptions{MaxMemoryBytes: 1 << 20}, least); got != defaultMemoryCeiling {
 		t.Errorf("below the memory the instance starts with: %d, want the default", got)
 	}
-	want := 8 << 30
+	want := defaultMemoryCeiling
 	if size, ok := hostMemory(); ok {
-		want = int(size / wasmPage * wasmPage)
+		want = int(min(size, math.MaxInt) / wasmPage * wasmPage)
 	}
 	if got := memoryCeiling(InstanceOptions{MaxMemoryBytes: HostMemoryLimit}, least); got != want {
 		t.Errorf("the host's memory: %d, want %d", got, want)

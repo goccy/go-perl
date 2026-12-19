@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/netip"
 	"os"
 	"runtime"
@@ -712,7 +713,8 @@ func memoryCeiling(opts InstanceOptions, least uint64) int {
 	switch {
 	case opts.MaxMemoryBytes == HostMemoryLimit:
 		if size, ok := hostMemory(); ok && size/wasmPage*wasmPage >= least {
-			return int(size / wasmPage * wasmPage)
+			// An int of 32 bits holds less than the memory of most hosts.
+			return int(min(size, math.MaxInt) / wasmPage * wasmPage)
 		}
 	case opts.MaxMemoryBytes > 0:
 		if max := opts.MaxMemoryBytes / wasmPage * wasmPage; uint64(max) >= least {

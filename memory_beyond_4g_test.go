@@ -27,7 +27,9 @@ func TestMemoryBeyondFourGigabytes(t *testing.T) {
 	if mem, ok := internal.HostMemory(); !ok || mem < 16<<30 {
 		t.Skipf("the host has %d bytes of memory", mem)
 	}
-	r := runProgram(t, perl.Config{MaxMemoryBytes: 6 << 30}, perl.Program{Code: code(
+	// A variable, so that the test builds where an int has 32 bits.
+	gib := 1 << 30
+	r := runProgram(t, perl.Config{MaxMemoryBytes: 6 * gib}, perl.Program{Code: code(
 		`my $size = 4.5 * 2**30;`,
 		`my $big = "\0" x $size;`,
 		`substr($big, -5) = "tail!";`,

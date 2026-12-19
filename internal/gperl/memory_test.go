@@ -1,6 +1,7 @@
 package gperl
 
 import (
+	"math"
 	"testing"
 
 	perl "github.com/goccy/go-perl"
@@ -11,10 +12,10 @@ import (
 func TestParseMemoryLimit(t *testing.T) {
 	for _, c := range []struct {
 		value string
-		want  int
+		want  int64
 	}{
 		{"", 0},
-		{"host", perl.HostMemoryLimit},
+		{"host", int64(perl.HostMemoryLimit)},
 		{"1073741824", 1 << 30},
 		{"512M", 512 << 20},
 		{"16g", 16 << 30},
@@ -22,7 +23,14 @@ func TestParseMemoryLimit(t *testing.T) {
 		{"64k", 64 << 10},
 	} {
 		got, err := parseMemoryLimit(c.value)
-		if err != nil || got != c.want {
+		if c.want > math.MaxInt {
+			// An int of 32 bits cannot hold the limit.
+			if err == nil {
+				t.Errorf("parseMemoryLimit(%q) = %d, want an error", c.value, got)
+			}
+			continue
+		}
+		if err != nil || got != int(c.want) {
 			t.Errorf("parseMemoryLimit(%q) = %d, %v, want %d", c.value, got, err, c.want)
 		}
 	}
